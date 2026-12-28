@@ -110,8 +110,12 @@ fn told(e: Engine, top: String) -> List[String] {
   out
 }
 
-fn first(batches: List[Batch]) -> Batch {
-  batches.first() ?? panic("there is no batch")
+// The next batch, whole.
+fn next(w: watch.Watch) -> Batch {
+  match w.next_within(PATIENCE) {
+    Message(batch) -> batch
+    TimedOut, Closed -> panic("no batch came")
+  }
 }
 
 // What went wrong: "" when nothing did.
@@ -119,5 +123,12 @@ fn why[T](result: T!) -> String {
   match result {
     ok(_) -> ""
     err(e) -> e.message
+  }
+}
+
+fn why_not(failure: Error?) -> String {
+  match failure {
+    some(e) -> e.message
+    none -> ""
   }
 }

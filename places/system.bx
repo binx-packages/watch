@@ -54,7 +54,11 @@ type Opened {
 // number comes from the clock, and not from a counter: a helper that starts again
 // (`"c": "isolated"`) would count from 1, and give one watch the number of another.
 fn open(wants: Int, room: Int) -> Opened {
-  var key = time.now_ns()
+  open_from(time.now_ns(), wants, room)
+}
+
+private fn open_from(first: Int, wants: Int, room: Int) -> Opened {
+  var key = first
   while true {
     let code = watch_open(key, wants, room)
     if code != -107 {
@@ -79,6 +83,12 @@ fn drop(key: Int, source: Int) {
 
 fn hints(key: Int) -> Said {
   read(watch_hints(key))
+}
+
+// For the tests: as if the system had said it. LOST alone means that its queue was
+// full.
+fn pretend(key: Int, hint: Hint) {
+  watch_say(key, hint.source, hint.what, hint.pair, hint.path)
 }
 
 private fn read(text: String) -> Said {

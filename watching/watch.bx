@@ -65,17 +65,24 @@ type Watch {
   }
 
   private fn ask(self, question: Question) -> Answer! {
+    if self.engine.ended() {
+      return closed()
+    }
     let answer: Channel[Answer!] = channel(1)
     self.asks.send(Ask(question, answer))
     while true {
       match answer.receive_within(running.PATIENCE) {
         Message(got) -> return got
         TimedOut, Closed -> if self.engine.ended() {
-          return Unavailable("this watch is closed")
+          return closed()
         }
       }
     }
   }
+}
+
+private fn closed() -> Error {
+  Unavailable("this watch is closed")
 }
 
 fn start(how: Watching) -> Watch! {

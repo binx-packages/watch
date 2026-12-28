@@ -1,0 +1,220 @@
+/*
+  watching_test: a running watch: what can be asked of it, how it ends, and what it
+  refuses.
+*/
+
+import fs
+import helping
+import places.disk
+import places.system
+import watch
+
+fn test_paths_come_and_go_while_it_runs() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a/deep/", "b/deep/", "c.txt=1"])
+  let w = helping.calm("{top}/a").start()
+  w.add_tree("{top}/b")
+  w.add_tree("{top}/b")
+  w.add_folder("{top}/a/deep")
+  w.add_file("{top}/c.txt")
+  var paths: List[String] = []
+  for one in w.watched() {
+    paths.push("{one.reach} {one.path.replace("{top}/", "")} {one.is_there}")
+  }
+  assert_eq(paths, ["tree a true", "tree b true", "folder a/deep true", "file c.txt true"])
+  helping.make(top, ["b/deep/x"])
+  assert_eq(helping.after_look(w, top), ["made: b/deep/x"])
+
+  w.remove("{top}/b")
+  fs.remove_all("{top}/b")
+  helping.make(top, ["a/deep/y"])
+  assert_eq(helping.after_look(w, top), ["made: a/deep/y", "made: a/deep/y"])
+  assert_eq(helping.why(w.watched()), "")
+
+  let no = "{top}/no"
+  var said: List[String] = []
+  w.remove(no) catch NotFound(e) { said.push(e.message) }
+  w.add_tree(no) catch NotFound(e) { said.push(e.message) }
+  w.add_folder("{top}/c.txt") catch Invalid(e) { said.push(e.message) }
+  w.add_file("{top}/a") catch Invalid(e) { said.push(e.message) }
+  assert_eq(said, [
+    "\"{no}\" isn't watched",
+    "could not watch \"{no}\": no such file or folder",
+    "\"{top}/c.txt\" isn't a folder: watch it with file()",
+    "\"{top}/a\" is a folder: watch it with folder() or tree()"
+  ])
+  w.close()
+}
+
+fn test_a_closed_watch() -> ! {
+  let top = helping.folder()
+  let w = helping.calm(top).start()
+  helping.make(top, ["a"])
+  w.look()
+  w.close()
+  w.close()
+
+  // What waited can still be read.
+  assert_eq(helping.next(w).changes.len(), 1)
+  match w.next() {
+    some(_) -> panic("there was only one")
+    none -> {}
+  }
+  assert_eq(helping.why(w.watched()), "this watch is closed")
+}
+
+fn test_a_function_for_each_batch() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a"])
+  var said = ""
+  watch.tree(top).existing().run(fn(batch) -> ! {
+    assert_eq(helping.texts(top, batch.changes), ["found: .", "found: a"])
+    assert_eq(batch.paths().len(), 2)
+    assert(batch.has(watch.Found) and not batch.has(watch.Made))
+    return error("enough")
+  }) catch e {
+    said = e.message
+  }
+  assert_eq(said, "enough")
+}
+
+fn test_a_reader_that_is_slow() -> ! {
+  let top = helping.folder()
+  let w = watch.tree(top).quiet(1).tick(1).buffer(1).start()
+  for i in 0..200 {
+    fs.write("{top}/{i}", "")
+    if i % 20 == 0 {
+      w.look()
+    }
+  }
+
+  // What came while nobody read is joined, and nothing of it is missed.
+  var wanted: List[String] = []
+  for i in 0..200 {
+    wanted.push("made: {i}")
+  }
+  assert_eq(helping.until(w, top, wanted).len(), 200)
+  w.close()
+}
+
+fn test_folders_that_are_not_there_yet() -> ! {
+  let top = helping.folder()
+  let w = watch.tree("{top}/later").missing().every(20).start()
+  helping.make(top, ["later/a.txt"])
+  let _ = helping.until(w, top, ["made: later", "made: later/a.txt"])
+  w.close()
+}
+
+fn test_by_comparing_when_you_say_so() -> ! {
+  let top = helping.folder()
+  let w = watch.tree(top).by("polling").every(0).start()
+  helping.make(top, ["a"])
+  assert_eq(helping.after_look(w, top), ["made: a"])
+  w.close()
+}
+
+fn test_the_system_alone() -> ! {
+  let top = helping.folder()
+  let w = watch.tree(top).by("system").start()
+  helping.make(top, ["a"])
+  let _ = helping.until(w, top, ["made: a"])
+  w.close()
+}
+
+// ================================================================ refused
+
+fn test_what_is_refused() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a/", "b/", "c/"])
+  assert_eq(helping.why(watch.Watching().start()), "there is nothing to watch: name a folder or a file")
+  for w in [watch.tree(top).tick(0), watch.tree(top).at_latest(-1), watch.tree(top).buffer(0)] {
+    assert(helping.why(w.start()).starts_with("the numbers of a watch have to be 1 or more"))
+  }
+  for w in [watch.tree(top).quiet(-1), watch.tree(top).every(-1)] {
+    assert_eq(helping.why(w.start()), "quiet() and every() take 0 or more milliseconds")
+  }
+  let many = "\"{top}\" has more than 2 names to watch: leave out folders with ignore(), or allow more with most()"
+  assert_eq(helping.why(watch.tree(top).most(2).start()), many)
+}
+
+fn test_a_folder_that_can_not_be_read() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["shut/a.txt", "open/"])
+  fs.set_permissions("{top}/shut", "000")
+  let seen = fs.list("{top}/shut") catch _ { [] }
+  if seen.len() > 0 {
+    // An administrator reads everything.
+    return
+  }
+  let shut = "could not read the folder \"{top}/shut\": permission denied"
+  let w = helping.calm(top).start()
+  let batch = helping.next(w)
+  assert_eq(batch.problems.len(), 1)
+  assert_eq(batch.problems[0].error.message, shut)
+  w.close()
+  fs.set_permissions("{top}/shut", "755")
+}
+
+// ================================================================ what the system answers
+
+fn test_the_reasons_of_the_system() {
+  let said = fn(letter: Int) => system.failure("a", letter).message
+  assert(said(119).contains("fs.inotify.max_user_watches=524288"))
+  assert(said(102).contains("ulimit -n"))
+  assert(said(115).contains("by(\"polling\")"))
+  assert_eq(said(110), "could not watch \"a\": no such file or folder")
+  assert_eq(said(112), "could not watch \"a\": permission denied")
+  assert_eq(said(105), "could not watch \"a\": the path can't be used")
+  assert_eq(said(70), "could not watch \"a\": too many files are open")
+  assert_eq(said(109), "could not watch \"a\": not enough memory")
+  assert_eq(said(111), "could not watch \"a\": the disk couldn't be read")
+}
+
+fn test_a_place_that_is_taken() {
+  let first = system.open(0, 1_000)
+  assert_eq(first.trouble.letter, 0)
+  let second = system.open_from(first.key, 0, 1_000)
+  assert_eq(second.key, first.key + 1)
+  system.close(second.key)
+  system.close(first.key)
+  system.close(first.key)
+  assert_eq(system.hints(first.key).closed, true)
+  assert_eq(system.listen(first.key, "/", true, true), -99)
+}
+
+// ================================================================ names and facts
+
+fn test_what_is_known_of_a_file() -> ! {
+  let top = helping.folder()
+  let w = helping.calm(top).start()
+  helping.make(top, ["a.txt=12345"])
+  fs.set_permissions("{top}/a.txt", "640")
+  w.look()
+  let c = helping.next(w).changes[0]
+  match c.now {
+    some(info) -> {
+      let real = fs.info("{top}/a.txt")
+      assert_eq(info.size, 5)
+      assert_eq(info.permissions(), "640")
+      assert_eq(info.changed().ns, real.changed.ns)
+      assert(info.same_file(info))
+      assert(info.owner >= 0 and info.group >= 0)
+    }
+    none -> panic("it's there")
+  }
+  assert_eq(c.name(), "a.txt")
+  assert_eq(c.inside, "a.txt")
+  assert(c.is_file() and not c.is_folder())
+  assert_eq(c.bytes(), "{top}/a.txt".to_bytes())
+  assert_eq(c.old_bytes().len(), 0)
+  w.close()
+  assert_eq(disk.Info(0, 0, 1_517, 0, 0, 0, 0).permissions(), "2755")
+}
+
+fn test_names_that_are_not_text() {
+  let odd = "a/caf\0e9.txt"
+  assert_eq(disk.shown(odd), "a/caf\u{fffd}.txt")
+  assert_eq(disk.raw(odd), Bytes.from_list([97, 47, 99, 97, 102, 233, 46, 116, 120, 116]) ?? "".to_bytes())
+  assert_eq(disk.what_of("o"), disk.Other)
+  assert_eq(disk.sum("/no/such/file", 3), 0)
+}

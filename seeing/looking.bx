@@ -102,7 +102,7 @@ extend Tree {
       }
     }
     if differs or was != facts {
-      self.changed.push(Pair(f.root, path, f.inside, was, facts, differs and (written or was == now)))
+      self.changed.push(Pair(f.root, path, f.inside, was, facts, differs))
     }
   }
 

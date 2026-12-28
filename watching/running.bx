@@ -107,7 +107,7 @@ type Engine {
     }
   }
 
-  private var fn turn(self) {
+  var fn turn(self) {
     let each = self.how.quiet_ms == 0
     if self.tree.set.compare <= 0 and not (each and self.waiting.len() > 0) {
       self.listen()
@@ -174,7 +174,7 @@ type Engine {
   }
 
   // What the system doesn't tell: folders on other computers, a root that comes back.
-  private var fn compare(self) {
+  var fn compare(self) {
     for at in self.tree.compared.keys() {
       self.dirty[at] = Dirty(true)
     }

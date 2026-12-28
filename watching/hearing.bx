@@ -27,7 +27,7 @@ let LATE = 1_000
 extend Engine {
   // ------------------------------------------------------------ what the system says
 
-  private var fn listen(self) {
+  var fn listen(self) {
     let said = system.hints(self.tree.key)
     if said.closed {
       self.begin_again()
@@ -51,7 +51,7 @@ extend Engine {
     self.touch()
   }
 
-  private var fn mark_all(self) {
+  var fn mark_all(self) {
     self.dirty = {}
     for at in self.tree.folders.keys() {
       self.dirty[at] = Dirty(true)

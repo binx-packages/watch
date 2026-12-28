@@ -4,8 +4,28 @@
 
 import fs
 import helping
+import os
+import places.system.{Hint}
+import time
 import watch
-import watching.running.{Answer, Ask}
+import watching.running.{Answer, Ask, Engine}
+import watching.settings.{Place}
+
+// As if the system had said this about the first folder that is watched.
+fn say(e: Engine, what: Int, path: String) {
+  say_two(e, what, 0, path)
+}
+
+fn say_two(e: Engine, what: Int, pair: Int, path: String) {
+  let source = e.tree.sources.keys().first() ?? panic("nothing is listened to")
+  system.pretend(e.tree.key, Hint(source, what, pair, path))
+}
+
+// The hints that are real are thrown away, so that only the pretended ones count.
+fn quiet(e: Engine) {
+  time.sleep(100)
+  let _ = system.hints(e.tree.key)
+}
 
 // The answer came first, and the batch a moment later: on a busy machine a program
 // that asked for a look and then read what waited saw nothing.
@@ -20,4 +40,215 @@ fn test_what_a_look_finds_is_there_before_its_answer() -> ! {
     Message(batch) -> assert_eq(helping.texts(top, batch.changes), ["made: a.txt"])
     TimedOut, Closed -> panic("the answer is there and the batch isn't")
   }
+}
+
+// ================================================================ too much to say
+
+fn test_a_full_queue_is_told_and_nothing_is_missed() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a/b/c.txt=1"])
+  var e = helping.engine(watch.tree(top).file("{top}/a/b/c.txt").quiet(0))
+  helping.make(top, ["a/b/c.txt=22", "new/d.txt"])
+  quiet(e)
+  say(e, system.LOST, "")
+  e.turn()
+  assert_eq(e.waiting.len(), 1)
+  assert_eq(e.waiting[0].lost, true)
+  assert_eq(helping.told(e, top), ["written: a/b/c.txt", "written: a/b/c.txt", "made: new", "made: new/d.txt"])
+
+  // Some of it, about one folder, as a Mac says it.
+  e.waiting = []
+  helping.make(top, ["a/b/e.txt"])
+  quiet(e)
+  say(e, system.LOST | system.TOUCHED, "a")
+  e.listen()
+  e.settle()
+  assert_eq(helping.told(e, top), ["made: a/b/e.txt"])
+  assert_eq(e.waiting[0].lost, true)
+  system.close(e.tree.key)
+}
+
+fn test_a_small_queue() -> ! {
+  let top = helping.folder()
+  let w = helping.calm(top).queue(1).start()
+  for i in 0..300 {
+    fs.write("{top}/{i}", "")
+  }
+  w.look()
+  var lost = false
+  var n = 0
+  while n < 300 {
+    let batch = helping.next(w)
+    lost = lost or batch.lost
+    n += batch.changes.len()
+    if n < 300 {
+      w.look()
+    }
+  }
+  assert_eq(n, 300)
+  w.close()
+}
+
+// `"c": "isolated"` runs the C in a program of its own. When that one ends, the next
+// one knows nothing of the watch.
+fn test_a_watch_that_is_lost_in_the_system() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a/b.txt=1", "gone/"])
+  var e = helping.engine(watch.tree(top).tree("{top}/gone").file("{top}/a/b.txt").quiet(0))
+  fs.remove_all("{top}/gone")
+  e.tree.check(1)
+  e.settle()
+  e.singles.add(1, "{top}/x")
+  e.singles.remove(1)
+  e.waiting = []
+  system.close(e.tree.key)
+  helping.make(top, ["a/c.txt"])
+  e.turn()
+  assert_eq(e.waiting[0].lost, true)
+  assert_eq(helping.told(e, top), ["made: a/c.txt", "removed: gone"])
+
+  // And it hears again.
+  e.waiting = []
+  helping.make(top, ["a/d.txt"])
+  while e.waiting.len() == 0 {
+    e.turn()
+    time.sleep(5)
+  }
+  assert_eq(helping.told(e, top), ["made: a/d.txt"])
+  system.close(e.tree.key)
+}
+
+// ================================================================ one by one
+
+fn test_names_that_came_and_went() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["there.txt"])
+  var e = helping.engine(watch.tree(top).ignore(["*.tmp"]).quiet(0))
+  quiet(e)
+  e.added = 0
+  say(e, system.MADE, "short.txt")
+  say(e, system.WRITTEN, "short.txt")
+  say(e, system.GONE, "short.txt")
+  say(e, system.MADE | system.IS_FOLDER, "folder")
+  say(e, system.MADE, "short.tmp")
+  say(e, system.MADE, "there.txt")
+  say(e, system.ITSELF, "")
+  e.turn()
+  assert_eq(helping.told(e, top), [
+    "made: short.txt",
+    "written: short.txt",
+    "removed: short.txt",
+    "made: folder"
+  ])
+  system.close(e.tree.key)
+}
+
+fn test_two_halves_of_a_rename() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a=1", "b=1", "c=1"])
+  var e = helping.engine(watch.tree(top).quiet(0))
+  fs.rename("{top}/a", "{top}/a2")
+  fs.rename("{top}/b", "{top}/b2")
+  fs.remove("{top}/c")
+  quiet(e)
+  say_two(e, system.MOVED_FROM, 1, "a")
+  say_two(e, system.MOVED_TO, 1, "a2")
+  say_two(e, system.MOVED_FROM, 2, "b")
+  say_two(e, system.MOVED_TO, 2, "b2")
+
+  // The other half of the last one never comes: it went out of the tree.
+  say_two(e, system.MOVED_FROM, 3, "c")
+  e.turn()
+  assert_eq(helping.told(e, top), ["renamed: a -> a2", "renamed: b -> b2", "removed: c"])
+  system.close(e.tree.key)
+}
+
+// A Mac says a little later what happened just before.
+fn test_what_happened_before_is_no_news() -> ! {
+  let top = helping.folder()
+  var e = helping.engine(watch.tree(top).quiet(0))
+  quiet(e)
+  e.added = time.now_ms()
+  say(e, system.TOUCHED | system.MADE | system.GONE, "old.txt")
+  e.turn()
+  assert_eq(e.waiting.len(), 0)
+
+  // Later it is, once for each time.
+  e.added = 0
+  say(e, system.TOUCHED | system.MADE | system.GONE, "new.txt")
+  e.turn()
+  assert_eq(helping.told(e, top), ["made: new.txt", "removed: new.txt"])
+  system.close(e.tree.key)
+}
+
+// ================================================================ opened, read, closed
+
+fn test_who_opens_and_closes() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a.txt=1", "in/b.txt=1", "c.tmp=1"])
+  let kinds: List[watch.Kind] = ["opened", "read", "closed", "closed-unwritten"]
+  var e = helping.engine(watch.tree(top).file("{top}/a.txt").ignore(["*.tmp"]).also(kinds))
+  quiet(e)
+  for name in ["a.txt", "a.txt", "gone.txt", "c.tmp"] {
+    say(e, system.OPENED, name)
+    say(e, system.CLOSED | system.CLOSED_UNWRITTEN, name)
+  }
+  say(e, system.READ | system.IS_FOLDER, "in")
+  e.listen()
+  e.settle()
+  var told: List[String] = []
+  for text in helping.told(e, top) {
+    if not told.contains(text) {
+      told.push(text)
+    }
+  }
+  assert_eq(told, [
+    "opened: a.txt",
+    "closed: a.txt",
+    "closed-unwritten: a.txt",
+    "opened: gone.txt",
+    "closed: gone.txt",
+    "closed-unwritten: gone.txt",
+    "read: in"
+  ])
+  system.close(e.tree.key)
+}
+
+fn test_closed_after_writing() -> ! {
+  // A Mac doesn't say it, and the README tells so.
+  let top = helping.folder()
+  let w = watch.tree(top).also(["closed"]).start()
+  helping.make(top, ["a.txt=1"])
+  let told = helping.until(w, top, ["made: a.txt"])
+  if os.system() == "linux" {
+    assert(told.contains("closed: a.txt") or helping.until(w, top, ["closed: a.txt"]).len() > 0)
+  }
+  w.close()
+}
+
+// ================================================================ what the system refuses
+
+fn test_a_system_that_tells_nothing_is_compared() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a/", "b.txt=1"])
+  var e = helping.engine(watch.tree(top).file("{top}/b.txt"))
+  assert_eq(e.is_refused(119), true)
+  assert_eq(e.is_refused(115), false)
+  assert_eq(e.is_refused(0), false)
+
+  // As when it closes under our hands: each folder is refused from now on.
+  system.close(e.tree.key)
+  helping.make(top, ["a/new/c.txt"])
+  e.mark_all()
+  e.settle()
+  assert_eq(helping.told(e, top), ["made: a/new", "made: a/new/c.txt"])
+  assert_eq(e.waiting[0].problems.len(), 1)
+  assert_eq(e.watched()[0].compared, true)
+
+  e.waiting = []
+  helping.make(top, ["a/new/d.txt"])
+  e.compare()
+  assert_eq(helping.told(e, top), ["made: a/new/d.txt"])
+  e.add(Place("{top}/a", "tree"))
+  assert_eq(helping.why_not(e.failure), "could not watch \"{top}/a\": the disk couldn't be read")
 }

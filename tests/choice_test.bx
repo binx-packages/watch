@@ -1,0 +1,216 @@
+/*
+  choice_test: which names count, and what is told about them.
+*/
+
+import fs
+import helping
+import seeing.choice
+import watch
+
+// ================================================================ patterns
+
+fn test_only_some_names() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["src/deep/", "docs/"])
+  let w = helping.calm(top).only(["*.bx", "docs/**/*.md"]).start()
+  helping.make(top, ["a.bx", "a.txt", "src/deep/b.bx", "docs/x/c.md", "docs/c.txt", "new/d.bx", "src/c.md"])
+  assert_eq(helping.after_look(w, top), ["made: a.bx", "made: docs/x/c.md", "made: new/d.bx", "made: src/deep/b.bx"])
+
+  // A rename of which only one name counts.
+  fs.rename("{top}/a.txt", "{top}/e.bx")
+  fs.rename("{top}/a.bx", "{top}/a.old")
+  fs.rename("{top}/new/d.bx", "{top}/f.bx")
+  assert_eq(helping.after_look(w, top), ["made: e.bx", "renamed: new/d.bx -> f.bx", "removed: a.bx"])
+
+  // An editor's other file isn't one that counts, and the one it replaces is.
+  fs.write("{top}/f.bx.tmp", "new")
+  fs.rename("{top}/f.bx.tmp", "{top}/f.bx")
+  assert_eq(helping.after_look(w, top), ["written: f.bx"])
+  w.close()
+
+  assert_eq(helping.why(watch.tree(top).only([""]).start()), "a pattern can't be empty")
+}
+
+fn test_only_a_folder_that_can_hold_them() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["src/a/", "vendor/a/"])
+  let e = helping.engine(helping.calm(top).only(["src/**/*.bx", "/README.md"]))
+  assert_eq(e.tree.folders.len(), 3)
+}
+
+fn test_ignored_names() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["node_modules/a/", "src/"])
+  let w = helping.calm(top).ignore(["node_modules/", "*.tmp", "/src/old"]).start()
+  helping.make(top, ["node_modules/a/x.js", "src/a.tmp", "src/a.bx", "src/old/b.bx", "deep/src/old/c.bx"])
+  assert_eq(helping.after_look(w, top), [
+    "made: deep",
+    "made: deep/src",
+    "made: deep/src/old",
+    "made: deep/src/old/c.bx",
+    "made: src/a.bx"
+  ])
+  w.close()
+}
+
+// ================================================================ .gitignore
+
+fn test_what_git_ignores() -> ! {
+  let top = helping.folder()
+  helping.make(top, [
+    ".git/config=[core]\n\tignorecase = true\n",
+    ".git/info/exclude=secret\n",
+    ".gitignore=*.log\n!keep.log\nbuild/\n",
+    "app/.gitignore=/cache\n",
+    "app/sub/",
+    "build/"
+  ])
+  let w = helping.calm(top).gitignore().start()
+  let app = helping.calm("{top}/app/sub").gitignore().start()
+  helping.make(top, ["a.log", "keep.log", "build/x", "app/cache/x", "app/b.LOG", "app/c.txt", "app/secret", ".git/index"])
+  assert_eq(helping.after_look(w, top), ["made: app/c.txt", "made: keep.log"])
+
+  // Of a folder in the middle, the rules from above count too.
+  helping.make(top, ["app/sub/x.log", "app/sub/cache", "app/sub/secret"])
+  assert_eq(helping.after_look(app, top), ["made: app/sub/cache"])
+  app.close()
+  w.close()
+}
+
+fn test_other_rules_are_no_change_on_the_disk() -> ! {
+  let top = helping.folder()
+  helping.make(top, [".gitignore=*.log\n", ".git/", "a.log", "b.txt", "in/c.log", "in/d.txt"])
+  let w = helping.calm(top).gitignore().start()
+  fs.write("{top}/.gitignore", "*.txt\n")
+  helping.make(top, ["in/new.log", "in/new.txt", "in/new.md"])
+  assert_eq(helping.after_look(w, top), ["written: .gitignore", "made: in/new.md"])
+
+  // From now on they count the other way round.
+  fs.append("{top}/a.log", "1")
+  fs.append("{top}/b.txt", "1")
+  assert_eq(helping.after_look(w, top), ["written: a.log"])
+
+  fs.remove("{top}/.gitignore")
+  fs.remove("{top}/in/d.txt")
+  fs.remove("{top}/in/c.log")
+  assert_eq(helping.after_look(w, top), ["removed: in/c.log", "removed: .gitignore"])
+  fs.append("{top}/b.txt", "1")
+  assert_eq(helping.after_look(w, top), ["written: b.txt"])
+  w.close()
+}
+
+fn test_rules_that_can_not_be_read() -> ! {
+  let top = helping.folder()
+  helping.make(top, [".git/", ".gitignore=*.log\n", "in/.gitignore/", "in/a.txt"])
+  let e = helping.engine(helping.calm(top).gitignore().largest_gitignore(3))
+  assert_eq(e.tree.names, 4)
+
+  // Not in a repository at all.
+  assert_eq(choice.above("/", 10).lead, "")
+}
+
+// ================================================================ kinds, and questions
+
+fn test_only_some_kinds() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a=1", "b=1"])
+  let w = helping.calm(top).kinds(["removed", "attributes"]).start()
+  helping.make(top, ["c", "a=22"])
+  fs.set_changed("{top}/a", fs.info("{top}/b").changed)
+  fs.remove("{top}/b")
+  assert_eq(helping.after_look(w, top), ["removed: b"])
+  w.close()
+}
+
+fn test_your_own_question() -> ! {
+  let top = helping.folder()
+  let w = helping.calm(top).filter(fn(c) => c.name() != "b" and c.is_file()).start()
+  helping.make(top, ["a", "b", "c/"])
+  assert_eq(helping.after_look(w, top), ["made: a"])
+  w.close()
+}
+
+fn test_a_folder_as_one() -> ! {
+  let top = helping.folder()
+  let w = helping.calm(top).folders_whole().start()
+  helping.make(top, ["a/b/c.txt", "d.txt"])
+  assert_eq(helping.after_look(w, top), ["made: a", "made: d.txt"])
+  fs.rename("{top}/a", "{top}/e")
+  assert_eq(helping.after_look(w, top), ["renamed: a -> e"])
+  fs.remove_all("{top}/e")
+  assert_eq(helping.after_look(w, top), ["removed: e"])
+  w.close()
+}
+
+fn test_what_is_there_already() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a/b.txt", "c.txt", "d.tmp"])
+  let w = helping.calm(top).ignore(["*.tmp"]).existing().file("{top}/c.txt").start()
+  assert_eq(helping.until(w, top, ["found: a/b.txt"]), [
+    "found: .",
+    "found: a",
+    "found: a/b.txt",
+    "found: c.txt",
+    "found: c.txt"
+  ])
+  w.close()
+
+  let none_of_it = helping.calm(top).existing().filter(fn(c) => c.kind != watch.Found).start()
+  assert_eq(helping.after_look(none_of_it, top).len(), 0)
+  none_of_it.close()
+}
+
+// ================================================================ links
+
+fn test_links_are_things_of_their_own() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["in/a.txt=1", "out/b.txt=1", "in/link->../out", "in/file->a.txt", "in/broken->no"])
+  let w = helping.calm("{top}/in").start()
+  helping.make(top, ["out/c.txt"])
+  fs.append("{top}/in/a.txt", "2")
+  fs.remove("{top}/in/link")
+  fs.remove("{top}/in/broken")
+  helping.make(top, ["in/broken->a.txt"])
+  assert_eq(helping.after_look(w, "{top}/in"), ["written: a.txt", "written: broken", "removed: link"])
+  w.close()
+}
+
+fn test_links_that_are_followed() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["in/a/b/", "out/b.txt=1", "in/link->../out", "in/a/b/up->../..", "in/broken->no", "in/self->."])
+  let w = watch.tree("{top}/in").follow_links().existing().start()
+  let found = helping.until(w, "{top}/in", ["found: link/b.txt"])
+  assert(not found.contains("found: a/b/up/a"))
+  fs.append("{top}/out/b.txt", "2")
+  let _ = helping.until(w, "{top}/in", ["written: link/b.txt"])
+  w.close()
+}
+
+// ================================================================ files by their contents
+
+fn test_other_bytes_and_not_other_dates() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["same.txt=12", "other.txt=12", "mode.txt=12", "in/x=1"])
+  let w = helping.calm(top).contents().start()
+  fs.write("{top}/same.txt", "12")
+  let date = fs.info("{top}/other.txt").changed
+  fs.write("{top}/other.txt", "21")
+  fs.set_changed("{top}/other.txt", date)
+  fs.set_permissions("{top}/mode.txt", "600")
+  helping.make(top, ["new.txt=1"])
+  assert_eq(helping.after_look(w, top), ["permissions: mode.txt", "made: new.txt", "written: other.txt"])
+  w.close()
+}
+
+// Nothing about the file says that it was written, and only its bytes do.
+fn test_contents_when_comparing() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a.txt=12", "b.txt=12"])
+  let w = helping.calm(top).contents().by("polling").every(0).start()
+  let date = fs.info("{top}/a.txt").changed
+  fs.write("{top}/a.txt", "21")
+  fs.set_changed("{top}/a.txt", date)
+  assert_eq(helping.after_look(w, top), ["written: a.txt"])
+  assert_eq(helping.after_look(w, top), [])
+  w.close()
+}

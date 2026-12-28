@@ -1,0 +1,139 @@
+/*
+  one_file_test: files that are watched one by one, also through links.
+*/
+
+import fs
+import helping
+import places.disk
+import seeing.single
+import watch
+
+fn calm(path: String) -> watch.Watching {
+  watch.file(path).quiet(1_000_000).at_latest(1_000_000)
+}
+
+fn test_one_file_and_nothing_beside_it() -> ! {
+  let top = helping.folder()
+  let env = "{top}/.env"
+  helping.make(top, [".env=A=1", "other=1"])
+  let w = watch.file(env).start()
+  fs.append("{top}/other", "2")
+  fs.write("{env}.new", "A=22")
+  fs.rename("{env}.new", env)
+  assert_eq(helping.until(w, top, ["written: .env"]), ["written: .env"])
+  fs.append(env, "3")
+  let _ = helping.until(w, top, ["written: .env"])
+  fs.set_permissions(env, "600")
+  let _ = helping.until(w, top, ["permissions: .env"])
+  fs.remove(env)
+  let _ = helping.until(w, top, ["removed: .env"])
+  fs.write(env, "A=1")
+  let _ = helping.until(w, top, ["made: .env"])
+  w.close()
+}
+
+// Kubernetes puts settings in a folder with a date, and turns one link.
+fn test_settings_in_kubernetes() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["..1/app.json=1", "..2/app.json=22", "..data->..1", "app.json->..data/app.json"])
+  let w = watch.file("{top}/app.json").start()
+  fs.link("..2", "{top}/..new")
+  fs.rename("{top}/..new", "{top}/..data")
+  fs.remove_all("{top}/..1")
+  let _ = helping.until(w, top, ["written: app.json"])
+
+  // The next one is seen too.
+  helping.make(top, ["..3/app.json=333"])
+  fs.link("..3", "{top}/..new")
+  fs.rename("{top}/..new", "{top}/..data")
+  let _ = helping.until(w, top, ["written: app.json"])
+  fs.append("{top}/..3/app.json", "4")
+  let _ = helping.until(w, top, ["written: app.json"])
+  w.close()
+}
+
+fn test_the_way_to_a_file() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a/b.txt", "in/link->{top}/a/b.txt", "circle->circle"])
+  let steps = fn(path: String) -> List[String] {
+    var out: List[String] = []
+    for step in single.steps(path) {
+      out.push(disk.join(step.folder, step.name).replace(top, "T"))
+    }
+    out
+  }
+  assert_eq(steps("{top}/in/link").slice(0, 1), ["T/in/link"])
+  assert_eq(steps("{top}/in/link").contains("T/a/b.txt"), true)
+  assert_eq(steps("{top}/./a//b.txt").contains("T/a/b.txt"), true)
+  assert_eq(steps("no/such.txt"), ["no/such.txt"])
+  assert_eq(steps("such.txt"), ["./such.txt"])
+  assert_eq(single.steps("{top}/circle").len(), single.LINKS + 1)
+}
+
+fn test_a_file_that_is_not_there_yet() -> ! {
+  let top = helping.folder()
+  let w = watch.file("{top}/later.txt").start()
+  assert_eq(w.watched()?[0].is_there, false)
+  helping.make(top, ["later.txt"])
+  let _ = helping.until(w, top, ["made: later.txt"])
+  w.close()
+
+  // Without its folder it's refused, unless you say so.
+  let deep = "{top}/no/later.txt"
+  assert_eq(helping.why(watch.file(deep).start()), "could not watch \"{deep}\": no such file or folder")
+  let other = watch.file(deep).missing().every(20).start()
+  helping.make(top, ["no/later.txt"])
+  let _ = helping.until(other, top, ["made: no/later.txt"])
+  fs.append(deep, "1")
+  let _ = helping.until(other, top, ["written: no/later.txt"])
+  other.close()
+}
+
+fn test_one_file_by_its_contents() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a.txt=12"])
+  let a = "{top}/a.txt"
+  let w = calm(a).contents().start()
+  fs.write(a, "12")
+  assert_eq(helping.after_look(w, top), [])
+  fs.write(a, "21")
+  assert_eq(helping.after_look(w, top), ["written: a.txt"])
+  fs.set_permissions(a, "600")
+  assert_eq(helping.after_look(w, top), ["permissions: a.txt"])
+  fs.remove(a)
+  assert_eq(helping.after_look(w, top), ["removed: a.txt"])
+  fs.write(a, "21")
+  assert_eq(helping.after_look(w, top), ["made: a.txt"])
+  w.close()
+}
+
+fn test_files_that_are_compared() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a.txt=1"])
+  let w = watch.file("{top}/a.txt").by("polling").every(10).start()
+  assert_eq(w.watched()?[0].compared, true)
+  fs.append("{top}/a.txt", "2")
+  let _ = helping.until(w, top, ["written: a.txt"])
+  w.close()
+}
+
+fn test_two_files_of_one_folder() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a=1", "b=1", "c=1"])
+  let w = calm("{top}/a").file("{top}/b").folder(top).start()
+  fs.append("{top}/a", "2")
+  fs.append("{top}/b", "2")
+  assert_eq(helping.after_look(w, top), ["written: a", "written: a", "written: b", "written: b"])
+  w.remove(top)
+  w.remove("{top}/a")
+  fs.append("{top}/a", "3")
+  fs.append("{top}/b", "3")
+  assert_eq(helping.after_look(w, top), ["written: b"])
+
+  // Its place is given to the next one.
+  w.add_file("{top}/c")
+  fs.append("{top}/c", "3")
+  assert_eq(helping.after_look(w, top), ["written: c"])
+  assert_eq(w.watched()?.len(), 2)
+  w.close()
+}

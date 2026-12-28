@@ -94,7 +94,7 @@ extend Engine {
 
   // Whether that is a reason to stop: a system that doesn't tell anything can be
   // replaced by comparing, unless the program wants it.
-  private fn is_refused(self, letter: Int) -> Bool {
+  fn is_refused(self, letter: Int) -> Bool {
     letter != 0 and (letter != 115 or self.how.who == settings.System)
   }
 
@@ -154,7 +154,7 @@ extend Engine {
     self.let_go()
   }
 
-  private fn watched(self) -> List[Watched] {
+  fn watched(self) -> List[Watched] {
     var out: List[Watched] = []
     for known in self.places {
       if known.reach == settings.One {
