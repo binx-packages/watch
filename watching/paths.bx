@@ -7,6 +7,7 @@ import places.disk
 import places.system
 import seeing.telling.{Telling}
 import seeing.tree
+import time
 import watching.running.{Answer, Ask, Engine, Known, Watched}
 import watching.settings.{Place}
 
@@ -59,6 +60,7 @@ extend Engine {
   private var fn add_folder(self, p: Place) {
     let i = self.tree.free_number()
     self.tree.refused = 0
+    self.added = time.now_ms()
     self.tree.add(i, p.path, p.reach == settings.Whole)
     if self.is_refused(self.tree.refused) {
       self.failure = system.failure(p.path, self.tree.refused)

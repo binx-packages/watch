@@ -20,6 +20,10 @@ let ONE_BY_ONE = 64
 // remembered that came and went.
 let MOST_ACCESS = 100_000
 
+// A Mac tells a little late, also about what happened just before a watch began. For
+// so many milliseconds a name that isn't there and wasn't known is no news.
+let LATE = 1_000
+
 extend Engine {
   // ------------------------------------------------------------ what the system says
 
@@ -221,6 +225,9 @@ extend Engine {
   // A name that came, or came and went, before anybody could look at it. The system
   // said so, and that is all that is known.
   private var fn tell_ghost(self, hint: Hint) {
+    if hint.what & system.TOUCHED != 0 and time.now_ms() < self.added + LATE {
+      return
+    }
     let stub = hint.what & system.IS_FOLDER != 0 ? "d" : "f"
     for at in self.tree.sources[hint.source] ?? [] {
       let spot = self.tree.spot(at, hint.path)

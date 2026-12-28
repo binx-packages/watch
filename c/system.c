@@ -55,7 +55,6 @@ typedef struct source {
     char *real; /* the path as the system says it, without a `/` at the end */
     size_t real_len;
     bool flat;
-    uint64_t first; /* what has a lower number happened before */
 } source;
 
 typedef struct watch {
@@ -194,7 +193,6 @@ static struct {
     void (*stop)(void *);
     void (*invalidate)(void *);
     void (*let_go)(void *);
-    uint64_t (*newest)(void);
     dispatch_queue_t thread;
 } fs;
 
@@ -213,21 +211,20 @@ static bool ready(void) {
             *(void **)&fs.stop = dlsym(l, "FSEventStreamStop");
             *(void **)&fs.invalidate = dlsym(l, "FSEventStreamInvalidate");
             *(void **)&fs.let_go = dlsym(l, "FSEventStreamRelease");
-            *(void **)&fs.newest = dlsym(l, "FSEventsGetCurrentEventId");
             fs.thread = dispatch_queue_create("binx.watch", NULL);
         }
     }
     return fs.text && fs.list && fs.callbacks && fs.release && fs.make && fs.queue && fs.start &&
-           fs.stop && fs.invalidate && fs.let_go && fs.newest && fs.thread;
+           fs.stop && fs.invalidate && fs.let_go && fs.thread;
 }
 
 /* On the thread of the system. */
 static void tell(ref stream, void *info, size_t count, void *paths, const uint32_t *flags,
                  const uint64_t *ids) {
     (void)stream;
+    (void)ids;
     source *s = info;
     for (size_t i = 0; i < count; i++) {
-        if (ids[i] && ids[i] <= s->first && !(flags[i] & 0x27)) continue;
         const char *path = ((const char **)paths)[i];
         size_t len = strlen(path);
         uint32_t f = flags[i];
@@ -301,7 +298,6 @@ static int64_t add(watch *w, const char *path, bool top, bool flat) {
     s->real = copy;
     s->real_len = strcmp(real, "/") ? strlen(real) : 0;
     s->flat = flat;
-    s->first = fs.newest();
     ref name = fs.text(NULL, real, 0x08000100); /* UTF-8 */
     ref names = name ? fs.list(NULL, &name, 1, fs.callbacks) : NULL;
     context c = {.info = s};

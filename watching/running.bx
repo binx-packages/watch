@@ -83,6 +83,7 @@ type Engine {
   ghosts: Map[String, Bool] = {}
   went: Map[String, Bool] = {}
   told: List[Change] = []
+  added: Int = 0 // when a folder was added last, in milliseconds
 
   // Why the last `add` didn't work.
   failure: Error? = none
