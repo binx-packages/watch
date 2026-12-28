@@ -1,0 +1,152 @@
+/*
+  how: which files to follow, and from where. Each function gives a new
+  Following. Nothing happens until `start`.
+*/
+
+import following.tail.{Line, Tail}
+
+enum From {
+  End
+  Start
+  Last(lines: Int)
+  Position(bytes: Int)
+  After(mark: String)
+}
+
+// What happens to lines above the limit.
+enum Over {
+  Wait = "wait" // they come later
+  Skip = "skip" // they are left out, and the next line says how many bytes there were
+}
+
+type Following {
+  paths: List[String]
+  from: From = End
+  stops_at_end: Bool = false
+  only_this_file: Bool = false
+  has_to_exist: Bool = false
+  longest_line: Int = 1_048_576
+  unfinished_ms: Int = 0
+  a_second: Int = 0
+  over: Over = Wait
+  tick_ms: Int = 50
+  lines_kept: Int = 1_000
+
+  // Everything that is in the file, and then what comes.
+  fn from_start(self) -> Following {
+    var f = self
+    f.from = Start
+    f
+  }
+
+  // The last lines of each file first, as `tail -n`.
+  fn last(self, lines: Int) -> Following {
+    var f = self
+    f.from = Last(lines)
+    f
+  }
+
+  // From so many bytes after the start.
+  fn from_position(self, bytes: Int) -> Following {
+    var f = self
+    f.from = Position(bytes)
+    f
+  }
+
+  // Goes on after a line that was read before: keep `line.mark()` somewhere. When
+  // another file has the name by now, it's read from its start.
+  fn after(self, mark: String) -> Following {
+    var f = self
+    f.from = After(mark)
+    f
+  }
+
+  // Ends at the end of the files, and doesn't wait for more.
+  fn once(self) -> Following {
+    var f = self
+    f.stops_at_end = true
+    f
+  }
+
+  // Follows the file and not its name: ends when the name leads to another file or to
+  // none, as `tail -f` and not `tail -F`.
+  fn this_file(self) -> Following {
+    var f = self
+    f.only_this_file = true
+    f
+  }
+
+  // Fails when a file isn't there. Without it, it's read once it comes.
+  fn must_exist(self) -> Following {
+    var f = self
+    f.has_to_exist = true
+    f
+  }
+
+  // A longer line comes in parts. In bytes.
+  fn longest(self, bytes: Int) -> Following {
+    var f = self
+    f.longest_line = bytes
+    f
+  }
+
+  // Gives a line without its end after so long. 0: waits until the end is there.
+  fn unfinished(self, ms: Int) -> Following {
+    var f = self
+    f.unfinished_ms = ms
+    f
+  }
+
+  // At most so many lines a second.
+  fn limit(self, lines: Int, over: Over) -> Following {
+    var f = self
+    f.a_second = lines
+    f.over = over
+    f
+  }
+
+  // How often to look for more.
+  fn tick(self, ms: Int) -> Following {
+    var f = self
+    f.tick_ms = ms
+    f
+  }
+
+  // So many lines wait for a slow reader. Then reading waits.
+  fn buffer(self, lines: Int) -> Following {
+    var f = self
+    f.lines_kept = lines
+    f
+  }
+
+  fn start(self) -> Tail! {
+    for number in [self.longest_line, self.tick_ms, self.lines_kept] {
+      if number < 1 {
+        return Invalid("the numbers of a tail have to be 1 or more, and one of them is {number}")
+      }
+    }
+    if self.a_second < 0 or self.unfinished_ms < 0 {
+      return Invalid("limit() and unfinished() take 0 or more")
+    }
+    tail.start(self)
+  }
+
+  // Starts, and calls your function with each line, until it fails or the tail ends.
+  fn run(self, tell: fn(Line) -> !) -> ! {
+    let t = self.start()
+    while true {
+      let next = t.next() catch e {
+        t.close()
+        return e
+      }
+      let line = match next {
+        some(one) -> one
+        none -> return
+      }
+      tell(line) catch e {
+        t.close()
+        return e
+      }
+    }
+  }
+}

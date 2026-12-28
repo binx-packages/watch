@@ -383,9 +383,10 @@ void watch_leave(int64_t key) {
     }
 }
 
-/* Opens a file under the number `key`: `+` and its facts, or why not. A pipe
+/* Opens a file under the number `key`: `+` and its facts, or why not (`k`: taken). A pipe
    without a writer doesn't make it wait. */
 binx_result watch_follow(int64_t key, binx_text path) {
+    if (file_of(key)) return binx_give("-k", 2);
     char *p = path_of(path.data, path.len);
     if (!p) return failed(errno);
     int fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
@@ -405,7 +406,6 @@ binx_result watch_follow(int64_t key, binx_text path) {
         close(fd);
         return binx_give("-d", 2);
     }
-    watch_leave(key);
     *one = (open_file){key, fd, files};
     files = one;
     text t = {0};
@@ -428,9 +428,3 @@ binx_result watch_read(int64_t key, int64_t from, int64_t count) {
     return r;
 }
 
-/* The size of the open file, or -1. */
-int64_t watch_size(int64_t key) {
-    open_file *f = file_of(key);
-    struct stat s;
-    return f && fstat(f->fd, &s) == 0 ? (int64_t)s.st_size : -1;
-}

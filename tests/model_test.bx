@@ -1,0 +1,167 @@
+/*
+  model_test: hundreds of random changes to a real tree. A model is told only what the
+  package tells, and must know in the end what the disk holds.
+
+  However the changes fall into batches: what was there, without what was removed or
+  moved away, with what was made and what others became, is what is there.
+*/
+
+import fs
+import helping
+import math
+import places.disk
+import seeing.telling.{Batch}
+import watch
+import watching.settings.{Watching}
+
+// Every path in a tree, with the size of its file; -1 for a folder.
+fn on_disk(top: String, inside: String, out: Map[String, Int]) -> Map[String, Int]! {
+  var all = out
+  for entry in fs.entries(inside == "" ? top : "{top}/{inside}") {
+    let path = inside == "" ? entry.name : "{inside}/{entry.name}"
+    if entry.kind == fs.Folder {
+      all[path] = -1
+      all = on_disk(top, path, all)?
+    } else {
+      all[path] = fs.size("{top}/{path}")
+    }
+  }
+  all
+}
+
+fn applied(model: Map[String, Int], batch: Batch) -> Map[String, Int] {
+  var out = model
+  for c in batch.changes {
+    if c.kind == watch.Removed {
+      assert(out.has(c.inside))
+      out.remove(c.inside)
+    } else if c.kind == watch.Renamed {
+      out.remove(c.old_path.slice(c.path.len() - c.inside.len(), c.old_path.len()))
+    }
+  }
+  for c in batch.changes {
+    match c.now {
+      some(info) -> out[c.inside] = c.is_folder() ? -1 : info.size
+      none -> {}
+    }
+  }
+  out
+}
+
+fn same(a: Map[String, Int], b: Map[String, Int]) -> String {
+  for k in a.keys() {
+    if (b[k] ?? -2) != (a[k] ?? -3) {
+      return "\"{k}\" is {a[k] ?? -2} for the model and {b[k] ?? -2} on the disk"
+    }
+  }
+  for k in b.keys() {
+    if not a.has(k) {
+      return "\"{k}\" is on the disk and the model doesn't know it"
+    }
+  }
+  ""
+}
+
+fn some_path(all: Map[String, Int], folders: Bool) -> String {
+  var fit: List[String] = []
+  for k in all.keys() {
+    if ((all[k] ?? 0) == -1) == folders {
+      fit.push(k)
+    }
+  }
+  fit.len() == 0 ? "" : fit[math.random_int(0, fit.len() - 1)]
+}
+
+fn change_something(top: String) -> ! {
+  let all = on_disk(top, "", {})
+  let folder = some_path(all, true)
+  let file = some_path(all, false)
+  let inside_of = folder == "" ? top : "{top}/{folder}"
+  let name = "{math.random_int(0, 9)}"
+  match math.random_int(0, 9) {
+    0, 1 -> if not fs.is_dir("{inside_of}/{name}") {
+      fs.write("{inside_of}/{name}", "x".repeat(math.random_int(0, 9)))
+    }
+    2, 3 -> if not fs.exists("{inside_of}/{name}") {
+      fs.make_dir("{inside_of}/{name}")
+    }
+    4 -> if file != "" {
+      fs.append("{top}/{file}", "yy")
+    }
+    5 -> if file != "" {
+      fs.remove("{top}/{file}")
+    }
+    6 -> if file != "" and not fs.is_dir("{inside_of}/{name}") {
+      fs.rename("{top}/{file}", "{inside_of}/{name}")
+    }
+    7 -> if folder != "" and not fs.exists("{top}/f{name}") {
+      fs.rename("{top}/{folder}", "{top}/f{name}")
+    }
+    8 -> if folder != "" and math.random_int(0, 3) == 0 {
+      fs.remove_all("{top}/{folder}")
+    }
+    _ -> if folder != "" and folder.contains("/") and not fs.exists("{top}/{name}") {
+      // Away and back, with another folder in its place.
+      fs.rename("{top}/{folder}", "{top}/{name}")
+      fs.make_dir("{top}/{folder}")
+      fs.write("{top}/{folder}/{name}", "z")
+    }
+  }
+}
+
+fn round(how: Watching, top: String, changes: Int) -> ! {
+  for _ in 0..25 {
+    change_something(top)
+  }
+  let w = how.start()
+  var model = on_disk(top, "", {})
+  for n in 0..changes {
+    change_something(top)
+    if n % 40 != 39 {
+      continue
+    }
+
+    // What came by itself first, then what a look finds.
+    w.look()
+    while true {
+      match w.next_within(0) {
+        Message(batch) -> model = applied(model, batch)
+        TimedOut, Closed -> break
+      }
+    }
+    assert_eq(same(model, on_disk(top, "", {})), "")
+  }
+
+  // And without a look: only by what the system says.
+  for _ in 0..30 {
+    change_something(top)
+  }
+  let real = on_disk(top, "", {})
+  while same(model, real) != "" {
+    match w.next_within(helping.PATIENCE) {
+      Message(batch) -> model = applied(model, batch)
+      TimedOut, Closed -> panic(same(model, real))
+    }
+  }
+  w.close()
+}
+
+fn test_a_model_follows_a_tree() -> ! {
+  for _ in 0..4 {
+    let top = helping.folder()
+    round(watch.tree(top).quiet(5), top, 200)
+  }
+}
+
+fn test_a_model_follows_by_comparing() -> ! {
+  for _ in 0..2 {
+    let top = helping.folder()
+    round(watch.tree(top).by("polling").every(15), top, 200)
+  }
+}
+
+fn test_a_model_follows_a_tree_with_the_names_of_folders_in_disk() {
+  assert_eq(disk.folder_of("a/b"), "a")
+  assert_eq(disk.folder_of("a"), ".")
+  assert_eq(disk.folder_of("/a"), "/")
+}

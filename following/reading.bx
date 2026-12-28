@@ -1,0 +1,416 @@
+/*
+  reading: the process that follows files. Every few milliseconds it asks what each
+  name leads to. When nothing about it changed, that is all it costs.
+
+    it grew           reads what is new
+    it's smaller      it was emptied (logrotate's `copytruncate`): from the start
+    other bytes were written before where it is: the same. The last bytes read are
+                      kept for that, since a file can be emptied and filled again
+                      between two looks
+    another file      the old one is read to its end first: it's still open
+    none              goes on with the old one until there is a new one
+*/
+
+import following.how.{Following}
+import following.tail.{Line}
+import places.disk
+import process
+import shared
+import time
+
+extern fn watch_follow(key: Int, path: String) -> String
+extern fn watch_read(key: Int, from: Int, count: Int) -> Bytes?
+extern fn watch_leave(key: Int)
+
+// Bytes read at a time, and those that are kept to know the file by.
+let PART = 65_536
+let KEPT = 64
+
+let NEW_LINE = 10
+let RETURN = 13
+
+type File {
+  path: String
+  key: Int = 0          // 0: it isn't open
+  facts: String = ""    // of the open file, when it was looked at last
+  position: Int = 0     // up to where it was read
+  kept: Bytes           // the last bytes before that
+  rest: Bytes           // the start of a line whose end isn't there yet
+  rest_since: Int = 0
+  number: Int = 0
+  is_new: Bool = false
+  skipped: Int = 0
+  is_pipe: Bool = false
+  at_end: Bool = false
+  ended: Bool = false
+  trouble: Int = 0      // the letter that was told last
+}
+
+type Reader {
+  how: Following
+  lines: Channel[Line!]
+  keys: shared.Table[Int, Bool]
+  files: List[File] = []
+
+  // For the limit: lines in this second.
+  second: Int = 0
+  count: Int = 0
+  private may: Bool = true
+  wrong: Error? = none
+  idle: Bool = false
+  done: Bool = false
+
+  // Every file, where it's to begin. `wrong` says why not.
+  var fn begin_all(self) {
+    match self.how.from {
+      After(mark) -> if not is_mark(mark) {
+        self.wrong = Invalid("\"{mark}\" isn't a mark: it's what line.mark() gives")
+        return
+      }
+      _ -> {}
+    }
+    for path in self.how.paths {
+      self.files.push(File(path, kept: "".to_bytes(), rest: "".to_bytes()))
+      let i = self.files.len() - 1
+      self.open(i)
+      let letter = self.files[i].trouble
+      if letter != 0 and (letter != 110 or self.how.has_to_exist) {
+        self.wrong = trouble_with(path, letter)
+        return
+      }
+      self.files[i].is_new = letter != 0
+      self.begin(i)
+    }
+  }
+
+  // One look at each file. `idle` when there was nothing more, `done` when there
+  // never will be.
+  var fn turn(self, finishing: Bool) {
+    self.idle = true
+    self.done = true
+    for i in 0..self.files.len() {
+      if self.files[i].ended {
+        continue
+      }
+      self.look(i, finishing)
+      self.idle = self.idle and self.files[i].at_end
+      self.done = self.done and self.files[i].ended
+    }
+  }
+
+  // ------------------------------------------------------------ opening
+
+  var fn open(self, i: Int) {
+    let path = self.files[i].path
+    var key = time.now_ns()
+    self.keys.put(key, true)
+    var answer = watch_follow(key, path)
+    while answer == "-k" {
+      self.keys.forget(key)
+      key++
+      self.keys.put(key, true)
+      answer = watch_follow(key, path)
+    }
+    let looked = disk.read_answer(answer)
+    self.files[i].facts = looked.facts
+    self.files[i].trouble = looked.trouble.letter
+    if looked.facts == "" {
+      self.keys.forget(key)
+      return
+    }
+    self.files[i].key = key
+    self.files[i].is_pipe = disk.what_of(looked.facts) == disk.Other
+    self.files[i].at_end = false
+  }
+
+  private var fn leave(self, i: Int) {
+    watch_leave(self.files[i].key)
+    self.keys.forget(self.files[i].key)
+    self.files[i].key = 0
+    self.files[i].facts = ""
+  }
+
+  // Where to begin in a file that was there at the start.
+  var fn begin(self, i: Int) {
+    let f = self.files[i]
+    if f.key == 0 or f.is_pipe {
+      return
+    }
+    let size = disk.info_of(f.facts).size
+    let from = match self.how.from {
+      End -> size
+      Start -> 0
+      Last(lines) -> before_last(f.key, size, lines)
+      Position(bytes) -> bytes < 0 ? 0 : bytes
+      After(mark) -> place_after(mark, f.facts)
+    }
+    self.files[i].position = from > size ? size : from
+    self.files[i].kept = kept_before(f.key, self.files[i].position)
+  }
+
+  // ------------------------------------------------------------ a look
+
+  // Whether there may be more at once.
+  var fn look(self, i: Int, finishing: Bool) {
+    let f = self.files[i]
+    if f.key == 0 {
+      self.open(i)
+      if self.files[i].key == 0 {
+        let letter = self.files[i].trouble
+        if letter != 110 and letter != f.trouble {
+          let failed: Line! = trouble_with(f.path, letter)
+          self.lines.send(failed)
+        }
+        self.files[i].at_end = true
+        self.files[i].ended = finishing or self.how.stops_at_end
+        return
+      }
+      self.files[i].position = 0
+      self.files[i].kept = "".to_bytes()
+      self.files[i].number = 0
+      self.files[i].is_new = f.is_new
+    }
+    if self.files[i].is_pipe {
+      self.read(i)
+    } else {
+      self.look_at_file(i)
+    }
+    if self.files[i].at_end {
+      self.give_rest(i, finishing or self.how.stops_at_end)
+      self.files[i].ended = self.files[i].ended or finishing or self.how.stops_at_end
+    }
+  }
+
+  private var fn look_at_file(self, i: Int) {
+    let f = self.files[i]
+    let now = disk.look(f.path, true).facts
+    let same = now != "" and disk.same_file(now, f.facts)
+    if same and f.at_end and now == f.facts {
+      return
+    }
+    if same and (disk.info_of(now).size < f.position or self.other_bytes(f)) {
+      self.from_the_start(i)
+    }
+    if same {
+      self.files[i].facts = now
+    }
+    self.read(i)
+    if same or not self.files[i].at_end {
+      return
+    }
+
+    // It has another name by now, or none, and it's read to its end.
+    if self.how.only_this_file {
+      self.give_rest(i, true)
+      self.files[i].ended = true
+    } else if now != "" {
+      self.give_rest(i, true)
+      self.leave(i)
+      self.files[i].is_new = true
+      self.files[i].at_end = false
+    }
+  }
+
+  private fn other_bytes(self, f: File) -> Bool {
+    f.kept.len() > 0 and (watch_read(f.key, f.position - f.kept.len(), f.kept.len()) ?? f.kept) != f.kept
+  }
+
+  private var fn from_the_start(self, i: Int) {
+    self.give_rest(i, true)
+    self.files[i].position = 0
+    self.files[i].kept = "".to_bytes()
+    self.files[i].number = 0
+    self.files[i].is_new = true
+  }
+
+  // ------------------------------------------------------------ lines
+
+  private var fn read(self, i: Int) {
+    let f = self.files[i]
+    let data = watch_read(f.key, f.is_pipe ? -1 : f.position, PART) ?? "".to_bytes()
+    self.files[i].at_end = data.len() == 0 or (data.len() < PART and not f.is_pipe)
+    if data.len() == 0 {
+      return
+    }
+    let first = f.position
+    self.files[i].position = first + data.len()
+    self.files[i].kept = data.len() >= KEPT ? data.slice(data.len() - KEPT, data.len()) : last_bytes(f.kept + data)
+    var from = 0
+    for at in 0..data.len() {
+      if data.byte(at) == NEW_LINE {
+        self.give(i, data.slice(from, at), first + from, first + at + 1, true)
+        from = at + 1
+      } else if at - from + self.files[i].rest.len() >= self.how.longest_line {
+        self.give(i, data.slice(from, at), first + from, first + at, false)
+        from = at
+      }
+    }
+    if from < data.len() {
+      if self.files[i].rest.len() == 0 {
+        self.files[i].rest_since = time.now_ms()
+      }
+      self.files[i].rest = self.files[i].rest + data.slice(from, data.len())
+    }
+  }
+
+  // A line without its end, when it's time.
+  private var fn give_rest(self, i: Int, at_once: Bool) {
+    let f = self.files[i]
+    if f.rest.len() == 0 {
+      return
+    }
+    let waited = self.how.unfinished_ms > 0 and time.now_ms() - f.rest_since >= self.how.unfinished_ms
+    if at_once or waited {
+      self.give(i, "".to_bytes(), f.position, f.position, false)
+    }
+  }
+
+  private var fn give(self, i: Int, part: Bytes, start: Int, end: Int, whole: Bool) {
+    let f = self.files[i]
+    var line = f.rest.len() == 0 ? part : f.rest + part
+    self.files[i].rest = "".to_bytes()
+    self.ask_limit()
+    if not self.may {
+      self.files[i].skipped = f.skipped + end - start + f.rest.len()
+      return
+    }
+    if whole and line.len() > 0 and line.byte(line.len() - 1) == RETURN {
+      line = line.slice(0, line.len() - 1)
+    }
+    let text = line.to_string()
+    self.files[i].number = f.number + 1
+    self.files[i].is_new = false
+    self.files[i].skipped = 0
+    let given = Line(
+      f.path,
+      text ?? line.to_string_lossy(),
+      f.number + 1,
+      start - f.rest.len(),
+      end,
+      whole,
+      f.is_new,
+      skipped: f.skipped,
+      read_at: time.now()
+    )
+    let exact: Bytes? = match text {
+      some(_) -> none
+      none -> line
+    }
+    self.lines.send(tail.known(given, disk.identity(f.facts), exact))
+  }
+
+  // Whether another line may come in this second. With "wait", it waits until it may.
+  private var fn ask_limit(self) {
+    self.may = true
+    if self.how.a_second == 0 {
+      return
+    }
+    let now = time.now_ms()
+    if now - self.second >= 1_000 {
+      self.second = now
+      self.count = 0
+    }
+    if self.count >= self.how.a_second {
+      if self.how.over == how.Skip {
+        self.may = false
+        return
+      }
+      time.sleep(self.second + 1_000 - now)
+      self.second = time.now_ms()
+      self.count = 0
+    }
+    self.count++
+  }
+}
+
+private fn last_bytes(data: Bytes) -> Bytes {
+  data.len() > KEPT ? data.slice(data.len() - KEPT, data.len()) : data
+}
+
+private fn kept_before(key: Int, position: Int) -> Bytes {
+  let from = position > KEPT ? position - KEPT : 0
+  position == 0 ? "".to_bytes() : watch_read(key, from, position - from) ?? "".to_bytes()
+}
+
+// Where the last lines start.
+private fn before_last(key: Int, size: Int, lines: Int) -> Int {
+  if lines <= 0 {
+    return size
+  }
+  var left = lines
+  var to = size
+  while to > 0 {
+    let from = to > PART ? to - PART : 0
+    let data = watch_read(key, from, to - from) ?? "".to_bytes()
+    var i = data.len() - 1
+    while i >= 0 {
+      // The end of the last line doesn't start another one.
+      if data.byte(i) == NEW_LINE and from + i != size - 1 {
+        left--
+        if left == 0 {
+          return from + i + 1
+        }
+      }
+      i--
+    }
+    to = from
+  }
+  0
+}
+
+// ================================================================ a mark
+
+// Where to go on in a file: its start when the mark is of another one.
+private fn place_after(mark: String, facts: String) -> Int {
+  let parts = mark.split("-")
+  parts[0] == disk.identity(facts) ? parts[1].to_int() ?? 0 : 0
+}
+
+private fn is_mark(text: String) -> Bool {
+  let parts = text.split("-")
+  parts.len() == 2 and parts[0].len() == disk.MADE_AT - 2 and (parts[1].to_int() ?? -1) >= 0
+}
+
+private fn trouble_with(path: String, letter: Int) -> Error {
+  if letter == 100 {
+    return Invalid("\"{path}\" is a folder: only files have lines to follow")
+  }
+  disk.Trouble(letter).failure("follow", path)
+}
+
+// ================================================================ the process
+
+// Closes what is open, however the reader ended.
+fn guard(engine: Process, lines: Channel[Line!], ready: Channel[Bool!], keys: shared.Table[Int, Bool]) {
+  let _ = engine.wait()
+  for key in keys.keys() {
+    watch_leave(key)
+  }
+  lines.close()
+  ready.close()
+}
+
+fn run(
+  how: Following,
+  lines: Channel[Line!],
+  ready: Channel[Bool!],
+  finishing: shared.Number,
+  keys: shared.Table[Int, Bool]
+) {
+  var r = Reader(how, lines, keys)
+  r.begin_all()
+  match r.wrong {
+    some(e) -> {
+      let failed: Bool! = e
+      ready.send(failed)
+      return
+    }
+    none -> ready.send(true)
+  }
+  while not r.done {
+    r.turn(finishing.get() == 1)
+    if r.idle and not r.done {
+      time.sleep(how.tick_ms)
+    }
+  }
+}

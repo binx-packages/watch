@@ -1,0 +1,198 @@
+/*
+  tree_test: real files, and what the system says about them.
+*/
+
+import fs
+import helping
+import watch
+
+fn test_a_file_is_made_written_renamed_and_removed() -> ! {
+  let top = helping.folder()
+  let w = watch.tree(top).start()
+
+  fs.write("{top}/invoice.txt", "14.37")
+  let _ = helping.until(w, top, ["made: invoice.txt"])
+
+  fs.append("{top}/invoice.txt", " $")
+  let _ = helping.until(w, top, ["written: invoice.txt"])
+
+  fs.rename("{top}/invoice.txt", "{top}/paid.txt")
+  let _ = helping.until(w, top, ["renamed: invoice.txt -> paid.txt"])
+
+  fs.set_permissions("{top}/paid.txt", "600")
+  let _ = helping.until(w, top, ["permissions: paid.txt"])
+
+  fs.remove("{top}/paid.txt")
+  let _ = helping.until(w, top, ["removed: paid.txt"])
+  w.close()
+}
+
+fn test_files_in_folders_made_a_moment_ago_are_not_missed() -> ! {
+  let top = helping.folder()
+  let w = watch.tree(top).start()
+  var wanted: List[String] = []
+  for i in 0..40 {
+    helping.make(top, ["{i}/a/b/c/order.txt=5.25"])
+    wanted.push("made: {i}/a/b/c/order.txt")
+  }
+  let _ = helping.until(w, top, wanted)
+  w.close()
+}
+
+fn test_a_folder_gets_another_name() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["old/deep/a.txt=1", "old/b.txt=2"])
+  let w = helping.calm(top).start()
+  fs.rename("{top}/old", "{top}/new")
+  let told = helping.after_look(w, top)
+  assert_eq(told, [
+    "renamed: old -> new",
+    "renamed: old/b.txt -> new/b.txt",
+    "renamed: old/deep -> new/deep",
+    "renamed: old/deep/a.txt -> new/deep/a.txt"
+  ])
+
+  w.close()
+}
+
+fn test_a_folder_with_another_name_is_still_listened_to() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["old/deep/a.txt=1"])
+  let w = watch.tree(top).start()
+  fs.rename("{top}/old", "{top}/new")
+  let _ = helping.until(w, top, ["renamed: old/deep/a.txt -> new/deep/a.txt"])
+  fs.append("{top}/new/deep/a.txt", "1")
+  let _ = helping.until(w, top, ["written: new/deep/a.txt"])
+  w.close()
+}
+
+fn test_an_editor_saves_with_another_file() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["main.bx=old", "note.txt=old"])
+  let w = helping.calm(top).start()
+
+  // As most of them do: a new file takes the name.
+  fs.write("{top}/.main.bx.swp", "new")
+  fs.rename("{top}/.main.bx.swp", "{top}/main.bx")
+
+  // As vim does: the old one moves away and is removed at the end.
+  fs.rename("{top}/note.txt", "{top}/note.txt~")
+  fs.write("{top}/note.txt", "new")
+  fs.remove("{top}/note.txt~")
+  assert_eq(helping.after_look(w, top), ["written: main.bx", "written: note.txt"])
+  w.close()
+}
+
+fn test_a_folder_is_removed_with_all_in_it() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a/b/c.txt", "a/d.txt", "keep.txt"])
+  let w = helping.calm(top).start()
+  fs.remove_all("{top}/a")
+  assert_eq(helping.after_look(w, top), ["removed: a/d.txt", "removed: a/b/c.txt", "removed: a/b", "removed: a"])
+  w.close()
+}
+
+fn test_the_folder_itself_goes_and_comes_back() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["src/main.bx=1"])
+  let src = "{top}/src"
+  let w = watch.tree(src).every(20).start()
+  fs.remove_all(src)
+  assert_eq(helping.until(w, top, ["removed: src"]).contains("removed: src/main.bx"), true)
+  assert_eq(w.watched()?[0].is_there, false)
+
+  helping.make(top, ["src/other.bx=1"])
+  let _ = helping.until(w, top, ["made: src", "made: src/other.bx"])
+  assert_eq(w.watched()?[0].is_there, true)
+  fs.append("{src}/other.bx", "2")
+  let _ = helping.until(w, top, ["written: src/other.bx"])
+  w.close()
+}
+
+fn test_another_folder_takes_its_place() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["site/a.txt=1", "site/b.txt=1", "next/b.txt=22", "next/c.txt=1"])
+  let site = "{top}/site"
+  let w = watch.tree(site).every(20).start()
+
+  // As a new version is put in place.
+  fs.rename(site, "{top}/before")
+  fs.rename("{top}/next", site)
+  let _ = helping.until(w, top, ["made: site/c.txt", "removed: site/a.txt"])
+  fs.append("{site}/c.txt", "2")
+  let _ = helping.until(w, top, ["written: site/c.txt"])
+  w.close()
+}
+
+fn test_a_folder_inside_is_replaced() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["w/site/a.txt=1", "w/site/b.txt=1", "next/b.txt=22", "next/c/", "w/x/", "next/a.txt/"])
+  let w = helping.calm("{top}/w").start()
+  fs.rename("{top}/w/site", "{top}/before")
+  fs.rename("{top}/next", "{top}/w/site")
+  assert_eq(helping.after_look(w, "{top}/w"), [
+    "removed: site/a.txt",
+    "made: site/a.txt",
+    "written: site/b.txt",
+    "made: site/c"
+  ])
+  w.close()
+}
+
+fn test_a_file_becomes_a_folder() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a=1"])
+  let w = helping.calm(top).start()
+  fs.remove("{top}/a")
+  helping.make(top, ["a/b=1"])
+  assert_eq(helping.after_look(w, top), ["removed: a", "made: a", "made: a/b"])
+  w.close()
+}
+
+fn test_only_what_is_right_in_a_folder() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["in/"])
+  let w = watch.folder(top).quiet(1_000_000).at_latest(1_000_000).start()
+  helping.make(top, ["in/deep.txt", "new/deep.txt", "a.txt"])
+  assert_eq(helping.after_look(w, top), ["made: a.txt", "made: new"])
+  w.close()
+
+  // And when nobody says to look.
+  let other = watch.folder(top).start()
+  helping.make(top, ["in/deep2.txt", "b.txt"])
+  assert_eq(helping.until(other, top, ["made: b.txt"]).contains("made: in/deep2.txt"), false)
+  other.close()
+}
+
+fn test_thousands_at_once() -> ! {
+  let top = helping.folder()
+  let w = watch.tree(top).start()
+  for i in 0..3_000 {
+    helping.make(top, ["{i % 30}/{i}.txt=1"])
+  }
+  var n = 0
+  while n < 3_030 {
+    match w.next_within(helping.PATIENCE) {
+      Message(batch) -> {
+        for c in batch.changes {
+          assert(c.kind == watch.Made or c.kind == watch.Written)
+          n += c.kind == watch.Made ? 1 : 0
+        }
+      }
+      TimedOut, Closed -> panic("only {n} were told")
+    }
+  }
+  assert_eq(n, 3_030)
+  w.close()
+}
+
+// It was told a moment later, so a program that didn't wait saw nothing.
+fn test_what_a_look_finds_is_there_when_it_returns() -> ! {
+  let top = helping.folder()
+  let w = helping.calm(top).start()
+  for i in 0..300 {
+    fs.write("{top}/{i}", "")
+    assert_eq(helping.after_look(w, top), ["made: {i}"])
+  }
+  w.close()
+}

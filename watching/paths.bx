@@ -5,7 +5,7 @@
 
 import places.disk
 import places.system
-import seeing.telling.{Telling}
+import seeing.telling.{Batch, Telling}
 import seeing.tree
 import time
 import watching.running.{Answer, Ask, Engine, Known, Watched}
@@ -108,7 +108,7 @@ extend Engine {
     }
   }
 
-  private var fn answer(self, ask: Ask) {
+  private var fn answer(self, ask: Ask, batches: Channel[Batch]) {
     self.failure = none
     var watched: List[Watched] = []
     match ask.question {
@@ -125,6 +125,8 @@ extend Engine {
       }
       Close -> {}
     }
+    // What a look found is there to be read by the time that the program goes on.
+    self.hand_over(batches)
     match self.failure {
       some(e) -> {
         let failed: Answer! = e

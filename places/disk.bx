@@ -115,6 +115,11 @@ fn identity(facts: String) -> String {
   facts.slice(2, MADE_AT)
 }
 
+// The same, made on the same day: a number is given out again.
+fn same_file(a: String, b: String) -> Bool {
+  a.slice(2, SIZE) == b.slice(2, SIZE)
+}
+
 // Whether it's the same thing under both names. Numbers are given out again when a
 // file is gone, so the day it was made counts too; where the disk doesn't keep it
 // (all "0"), what is in it.

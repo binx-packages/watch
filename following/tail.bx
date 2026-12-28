@@ -1,0 +1,87 @@
+/*
+  tail: files that are followed, for the program: their lines, and how to stop.
+*/
+
+import following.reading
+import following.how.{Following}
+import process
+import shared
+import time
+
+type Line {
+  path: String
+  text: String            // without its end; bytes that aren't UTF-8 are �
+  number: Int             // 1 is the first one read of this file
+  start: Int              // where it starts in the file, in bytes
+  end: Int                // and where the next one does
+  whole: Bool = true      // false for a part of a long line, or one without its end
+  is_new_file: Bool = false // the first one of a file that took the name, or was emptied
+  skipped: Int = 0        // bytes left out before it: see limit()
+  read_at: time.Time
+  private file: String = ""
+  private exact: Bytes? = none
+
+  // As the file has it: for a line that isn't UTF-8.
+  fn bytes(self) -> Bytes {
+    self.exact ?? self.text.to_bytes()
+  }
+
+  // For after(): which file it is, and where the next line starts.
+  fn mark(self) -> String {
+    "{self.file}-{self.end}"
+  }
+}
+
+// With what only this file may write in a line.
+fn known(line: Line, file: String, exact: Bytes?) -> Line {
+  var out = line
+  out.file = file
+  out.exact = exact
+  out
+}
+
+type Tail {
+  // `for got in t.lines`: a line, or what went wrong. It ends when the tail does.
+  lines: Channel[Line!]
+  private finishing: shared.Number
+  private engine: Process
+
+  // Waits for the next line. None when the tail has ended. When a file can't be read
+  // it fails, once, and goes on after that.
+  fn next(self) -> Line?! {
+    match self.lines.receive() {
+      some(got) -> {
+        let line = got?
+        line
+      }
+      none -> none
+    }
+  }
+
+  // The same for at most so long: Message(line), TimedOut or Closed.
+  fn next_within(self, ms: Int) -> Received[Line!] {
+    self.lines.receive_within(ms)
+  }
+
+  // Ends once everything that is in the files now has been read.
+  fn finish(self) {
+    self.finishing.set(1)
+  }
+
+  // Ends now. Lines that nobody took can still be read.
+  fn close(self) {
+    self.engine.stop()
+    let _ = self.engine.wait()
+  }
+}
+
+fn start(how: Following) -> Tail! {
+  let lines: Channel[Line!] = channel(how.lines_kept)
+  let ready: Channel[Bool!] = channel(1)
+  let finishing = shared.number(0)
+  let keys: shared.Table[Int, Bool] = shared.table()
+  let engine = spawn reading.run(how, lines, ready, finishing, keys)
+  spawn reading.guard(engine, lines, ready, keys)
+  let _ = (ready.receive() ?? panic("watch: it ended before it began"))?
+  Tail(lines, finishing, engine)
+}

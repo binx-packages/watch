@@ -2,6 +2,8 @@
   watch: know when files change, for BinX.
 */
 
+export following.how.{Following, Over}
+export following.tail.{Line, Tail}
 export places.disk.{Info, What}
 export seeing.telling.{Batch, Change, Kind, Problem}
 export watching.running.{Watched}
@@ -21,4 +23,17 @@ fn folder(path: String) -> Watching {
 // One file. It doesn't have to be there yet; its folder does.
 fn file(path: String) -> Watching {
   Watching().file(path)
+}
+
+// ================================================================ following
+
+// The lines that are added to a file from now on, as `tail -F`: also when it's
+// rotated, emptied or replaced.
+fn tail(path: String) -> Following {
+  Following([path])
+}
+
+// Of several files: `line.path` says which.
+fn tail_all(paths: List[String]) -> Following {
+  Following(paths)
 }

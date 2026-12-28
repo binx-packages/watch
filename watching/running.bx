@@ -96,7 +96,7 @@ type Engine {
       match asks.receive_within(self.pause()) {
         Message(ask) -> {
           let close = ask.question == Close
-          self.answer(ask)
+          self.answer(ask, batches)
           if close {
             return
           }
@@ -138,7 +138,7 @@ type Engine {
     left > 0 ? left : 0
   }
 
-  private var fn hand_over(self, batches: Channel[Batch]) {
+  var fn hand_over(self, batches: Channel[Batch]) {
     while self.waiting.len() > 0 and batches.send_within(self.waiting[0], 0) {
       self.waiting.remove_at(0)
     }
@@ -282,7 +282,7 @@ fn run(how: Watching, number: shared.Number, asks: Channel[Ask], batches: Channe
   }
 }
 
-private fn begin(how: Watching, number: shared.Number) -> Engine! {
+fn begin(how: Watching, number: shared.Number) -> Engine! {
   let opened = system.open(settings.wants(how.kinds_told), how.room)
   let compares = opened.trouble.letter != 0 and how.who == settings.Automatic and opened.trouble.letter == 115
   if opened.trouble.letter != 0 and how.who != settings.Polling and not compares {

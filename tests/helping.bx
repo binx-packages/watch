@@ -1,0 +1,123 @@
+/*
+  helping: what several tests use. No test waits for so long and hopes: it waits until
+  something is there, for as long as a slow machine may take.
+*/
+
+import fs
+import places.disk
+import seeing.telling.{Batch, Change}
+import watch
+import watching.running.{Engine}
+import watching.settings.{Watching}
+import shared
+
+// How long something may take at most, in milliseconds.
+let PATIENCE = 60_000
+
+// An empty folder for the test, its path without links.
+fn folder() -> String! {
+  let all = fs.real_path(fs.temp_dir()?)?
+  let top = "{all}/{fs.list(all).len()}"
+  fs.make_dir(top)
+  top
+}
+
+// Makes these: "a/b/" a folder, "a.txt" a file, "a.txt=text" with something in it,
+// "a->b" a link to b.
+fn make(top: String, what: List[String]) -> ! {
+  for one in what {
+    let link = one.find("->") ?? -1
+    let text = one.find("=") ?? -1
+    let name = link > 0 ? one.slice(0, link) : text > 0 ? one.slice(0, text) : one
+    if one.ends_with("/") {
+      fs.make_dir("{top}/{one}")
+      continue
+    }
+    fs.make_dir(disk.folder_of("{top}/{name}"))
+    if link > 0 {
+      fs.link(one.slice(link + 2, one.len()), "{top}/{name}")
+    } else {
+      fs.write("{top}/{name}", text > 0 ? one.slice(text + 1, one.len()) : "")
+    }
+  }
+}
+
+// The changes as short texts: "made: a/b.txt".
+fn texts(top: String, changes: List[Change]) -> List[String] {
+  var out: List[String] = []
+  for c in changes {
+    out.push(c.text().replace("{top}/", "").replace(top, "."))
+  }
+  out
+}
+
+// ================================================================ a watch that runs
+
+// A tree that is only looked at when the test says so (`after_look`): what it then
+// tells doesn't depend on how busy the machine is.
+fn calm(top: String) -> Watching {
+  watch.tree(top).quiet(1_000_000).at_latest(1_000_000)
+}
+
+// All that is told until these are among it, in the order it came.
+fn until(w: watch.Watch, top: String, wanted: List[String]) -> List[String] {
+  var out: List[String] = []
+  while true {
+    var missing: List[String] = []
+    for one in wanted {
+      if not out.contains(one) {
+        missing.push(one)
+      }
+    }
+    if missing.len() == 0 {
+      return out
+    }
+    match w.next_within(PATIENCE) {
+      Message(batch) -> out.append(texts(top, batch.changes))
+      TimedOut -> panic("never told: {missing.join(", ")}\ntold: {out.join(", ")}")
+      Closed -> panic("the watch ended before: {missing.join(", ")}")
+    }
+  }
+}
+
+// What a look at everything finds, and what waited before it.
+fn after_look(w: watch.Watch, top: String) -> List[String]! {
+  w.look()
+  var out: List[String] = []
+  while true {
+    match w.next_within(0) {
+      Message(batch) -> out.append(texts(top, batch.changes))
+      TimedOut, Closed -> return out
+    }
+  }
+}
+
+// ================================================================ a watch without its process
+
+// For what the system can't be made to say: the test takes the turns itself.
+fn engine(how: Watching) -> Engine! {
+  var e = running.begin(how, shared.number(0))?
+  e.waiting = []
+  e
+}
+
+// The batches that wait, as one.
+fn told(e: Engine, top: String) -> List[String] {
+  var out: List[String] = []
+  for batch in e.waiting {
+    out.append(texts(top, batch.changes))
+  }
+  out
+}
+
+fn first(batches: List[Batch]) -> Batch {
+  batches.first() ?? panic("there is no batch")
+}
+
+// What went wrong: "" when nothing did.
+fn why[T](result: T!) -> String {
+  match result {
+    ok(_) -> ""
+    err(e) -> e.message
+  }
+}
