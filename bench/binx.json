@@ -1,0 +1,10 @@
+{
+  "name": "watch_bench",
+  "dependencies": {
+    "watch": ".."
+  },
+  "permissions": {
+    "glob": [],
+    "watch": ["c"]
+  }
+}

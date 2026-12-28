@@ -3,5 +3,8 @@
   "license": "Apache-2.0",
   "dependencies": {
     "glob": "github.com/binx-packages/glob@0.1.0"
+  },
+  "permissions": {
+    "glob": []
   }
 }

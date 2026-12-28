@@ -1,0 +1,76 @@
+/*
+  speed: what bench/run.py measures, with this package. The programs in go/ and rust/
+  do the same.
+
+    speed each TREE FILE     changes one by one, and how long each takes to be seen
+    speed joined TREE FILE   the same, told together after 50 ms of quiet
+    speed idle TREE SECONDS  watches, and nothing happens
+    speed burst TREE COUNT   that many new files, until all are told
+    speed tail FILE          reads its lines
+*/
+
+import fs
+import os
+import time
+import watch
+
+// How long each change took to be told, in microseconds.
+fn latency(w: watch.Watch, file: String, pause: Int) -> ! {
+  time.sleep(500)
+  let _ = w.next_within(0)
+  for _ in 0..100 {
+    let from = time.now_ns()
+    fs.append(file, "x")
+    let _ = w.next()
+    print("{(time.now_ns() - from) / 1_000}")
+    time.sleep(pause)
+    while true {
+      match w.next_within(0) {
+        Message(_) -> {}
+        TimedOut, Closed -> break
+      }
+    }
+  }
+}
+
+fn main() -> ! {
+  let args = os.args()
+  let mode = args[0]
+  let path = args[1]
+  if mode == "tail" {
+    var lines = 0
+    var bytes = 0
+    for line in watch.tail(path).from_start().once().start().lines {
+      lines++
+      bytes += line?.text.len()
+    }
+    print("{lines} {bytes}")
+    return
+  }
+  let from = time.now_ns()
+  let how = watch.tree(path)
+  let w = (mode == "each" or mode == "burst" ? how.quiet(0).tick(1) : how).start()
+  print("start {(time.now_ns() - from) / 1_000}")
+  if mode == "each" or mode == "joined" {
+    latency(w, args[2], 20)
+  } else if mode == "idle" {
+    time.sleep((args[2].to_int() ?? 0) * 1_000)
+  } else {
+    let count = args[2].to_int() ?? 0
+    time.sleep(500)
+    let begun = time.now_ns()
+    for i in 0..count {
+      fs.write("{path}/burst{i}", "")
+    }
+    var seen = 0
+    while seen < count {
+      match w.next() {
+        some(batch) -> for c in batch.changes {
+          seen += c.kind == watch.Made ? 1 : 0
+        }
+        none -> return
+      }
+    }
+    print("{(time.now_ns() - begun) / 1_000}")
+  }
+}

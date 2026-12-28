@@ -1,0 +1,267 @@
+# watch
+
+Tells your program when files change, and gives the lines of a file as it grows, for [BinX](https://binx-lang.org). In Go this is `fsnotify` and `nxadm/tail`, in Rust `notify` with its debouncer. PHP has `inotify_init` for Linux; in a Laravel project the same work is done by what runs behind `npm run dev` and `queue:listen`.
+
+```binx
+import watch
+
+let w = watch.tree("src").only(["*.bx"]).start()
+for batch in w.batches {
+  for change in batch.changes {
+    print(change.text())               // written: src/main.bx
+  }
+}
+
+for line in watch.tail("app.log").start().lines {
+  print(line?.text)                    // as `tail -F`: rotated or emptied, it goes on
+}
+```
+
+- **Nothing is missed**: not the files in a folder that was made a moment ago, nor what happened while the system had too much to say.
+- **Told as people mean it**: an editor that saves through another file is one `written`, a rename is one change with both names, and a hundred changes in a moment are one batch.
+- **Whole trees**, on Linux and on a Mac, with patterns and `.gitignore`. Where the system tells nothing (network disks, some containers and sandboxes), it compares by itself.
+- **It comes back**: a folder or a log that is removed, replaced or turned to another place by a link is followed when it's there again.
+- **Problems say what to do**: a limit of the system that is reached names the command that raises it.
+
+## Installing
+
+```sh
+binx add github.com/binx-packages/watch
+binx allow watch
+```
+
+## Contents
+
+- [Watching](#watching)
+- [What is told](#what-is-told)
+- [Which files](#which-files)
+- [When it's told](#when-its-told)
+- [A watch that runs](#a-watch-that-runs)
+- [Following a file](#following-a-file)
+- [Every setting](#every-setting)
+- [Permissions](#permissions)
+- [Compared with Go and Rust](#compared-with-go-and-rust)
+- [Speed](#speed)
+- [How it works](#how-it-works)
+- [Limits](#limits)
+- [Tests](#tests)
+
+## Watching
+
+| | |
+|---|---|
+| `watch.tree("src")` | A folder with all that is in its folders |
+| `watch.folder("uploads")` | Only what is right in the folder |
+| `watch.file(".env")` | One file. It doesn't have to be there yet; its folder does |
+
+Several go together, `watch.tree("src").tree("views").file(".env")`. Nothing happens until `start()`. From then on nothing is missed: a change made one line later is told.
+
+```binx
+let w = watch.tree("src").file(".env").start()
+
+match w.next_within(5_000) {
+  Message(batch) -> print("{batch.changes.len()} changes")
+  TimedOut -> print("quiet for five seconds")
+  Closed -> print("the watch is closed")
+}
+w.close()
+```
+
+`w.next()` waits as long as it takes, and gives none when the watch is closed. `for batch in w.batches` does the same in a loop. Or give a function, and it starts, calls it and never comes back, until the function fails:
+
+```binx
+watch.tree("orders").only(["*.json"]).run(fn(batch) -> ! {
+  for path in batch.paths() {
+    print(path)
+  }
+})
+```
+
+`start()` fails with `NotFound` when a folder isn't there, `Forbidden` when it can't be read, and `Unavailable` when the system has no room for another watch.
+
+## What is told
+
+A `Batch` is what happened together:
+
+| | |
+|---|---|
+| `changes` | The changes, in an order in which they can be followed: folders before what is in them, what went at the end |
+| `lost` | The system had too much to say, and lost some of it. Everything was looked at again, so `changes` is right about what is there now; what came and went in between isn't in it |
+| `problems` | What couldn't be read or watched, each with its `path` and `error`. The rest goes on. A limit of the system is said once for a batch |
+| `began` | When the first of it was noticed |
+| `has(watch.Removed)` | Whether one of the changes is of that kind |
+| `paths()` | Each path once |
+
+A `Change`:
+
+| | |
+|---|---|
+| `kind` | See below |
+| `path` | From the folder that you gave: `src/main.bx` when it was `src` |
+| `inside` | The path in that folder: `main.bx` |
+| `old_path` | Before a rename |
+| `what` | `watch.File`, `Folder`, `Link` or `Other`; also `is_file()` and `is_folder()` |
+| `now`, `before` | An `Info`: `size`, `changed()`, `permissions()`, `owner`, `group`, `same_file(other)`. `now` is none when it has gone, `before` none when it's new |
+| `along` | It came, went or moved with the folder it's in |
+| `name()`, `text()` | `"main.bx"`, and `"renamed: src/a.bx -> src/b.bx"` |
+| `bytes()`, `old_bytes()` | The path as the disk has it: for a name that isn't UTF-8, which has `�` in `path` |
+
+The kinds, each with its text (`change.kind == watch.Made`, or `"{change.kind}"`):
+
+| Kind | Text | |
+|---|---|---|
+| `Made` | `made` | It wasn't there before, or came from outside |
+| `Written` | `written` | Its contents; or another file took its name, as editors save |
+| `Renamed` | `renamed` | From `old_path` to `path`, in what is watched |
+| `Removed` | `removed` | Or moved to the outside |
+| `Permissions` | `permissions` | Or its owner |
+| `Found` | `found` | It was there at the start: only with `existing()` |
+| `Attributes` | `attributes` | Something else kept beside a file. Only when you ask for it |
+| `Opened`, `Read`, `Closed`, `ClosedUnwritten` | `opened`, `read`, `closed`, `closed-unwritten` | Only when you ask for them, and only on Linux. `closed` comes after writing: the file is whole |
+
+## Which files
+
+```binx
+let w = watch.tree(".")
+  .only(["*.bx", "views/**/*.html"])
+  .ignore(["node_modules/", "*.tmp"])
+  .gitignore()
+  .start()
+```
+
+A pattern without a `/` is a name in any folder, and one with a `/` is a path in the folder that is watched, as in `.gitignore`. The signs are those of [glob](https://github.com/binx-packages/glob). A folder that is left out isn't read or listened to, so it costs nothing.
+
+`gitignore()` leaves out what git does, and `.git`: every `.gitignore` in the tree and above it up to the top of the repository, and `.git/info/exclude`. When a `.gitignore` changes, the new rules count at once; names that begin or stop to count by them are no change on the disk, so nothing is said about those.
+
+`kinds(["made", "removed"])` tells only those, `also(["closed"])` those as well, and `filter(fn(change) => change.is_file())` asks you. `folders_whole()` tells a folder that came, went or moved as one change, without all that is in it.
+
+A link is a thing of its own: it's told when it leads somewhere else. With `follow_links()` the folders that links lead to are watched as well, and never in circles.
+
+`existing()` first tells what is there already, as `found`: for a program that has to work through a folder and then go on with what comes, without a gap between the two.
+
+## When it's told
+
+A save, a `git checkout` or a build changes many files in a moment. They are told together once nothing has changed for 50 ms, and never later than a second after the first of them. `quiet(200)` and `at_latest(5_000)` change that.
+
+What came and went in between isn't told, and what was made and then written is only `made`: a batch says how things are now, compared with the batch before.
+
+`quiet(0)` tells each change by itself, in the order the system says them, with those that came and went too.
+
+A file is told when it was written to, and it may not be whole yet. For a program that reads what others drop in a folder, either they write under another name and rename it (then `only(["*.json"])` sees whole files alone), or on Linux you wait for `closed`.
+
+## A watch that runs
+
+| | |
+|---|---|
+| `add_tree(path)`, `add_folder(path)`, `add_file(path)` | Watches one more |
+| `remove(path)` | Stops watching one, written as it was given. `NotFound` when it isn't one |
+| `watched()` | Each one with its `path`, `reach`, `is_there`, and `compared`: whether some of it is compared because the system tells nothing about it |
+| `look()` | Looks at everything now. When it returns, what it found is among the batches |
+| `close()` | Stops. Batches that nobody took can still be read |
+
+A watch can be given to other processes: they all ask the same one. When batches aren't taken, 16 wait, and after that changes are joined until there is room. Memory doesn't grow with a slow reader.
+
+## Following a file
+
+```binx
+let t = watch.tail("storage/logs/laravel.log").last(10).start()
+for got in t.lines {
+  let line = got?
+  if line.text.contains("ERROR") {
+    print("{line.path}:{line.number} {line.text}")
+  }
+}
+```
+
+It begins at the end, as `tail -F`. When the file is rotated, the old one is read to its end and then the new one from its start; one that is emptied (`copytruncate`) is read from its start again, also when it has already grown longer than before. `watch.tail_all([...])` follows several at once.
+
+| | |
+|---|---|
+| `from_start()` | Everything that is in the file, and then what comes |
+| `last(10)` | The last lines first |
+| `from_position(4_096)` | From so many bytes after the start |
+| `after(mark)` | Goes on after a line that was read before: keep `line.mark()` in a file or a database. When another file has the name by now, it's read from its start |
+| `once()` | Ends at the end of the files, and doesn't wait for more |
+| `this_file()` | Follows the file and not its name, as `tail -f`: ends when the name leads to another file, or to none |
+| `must_exist()` | Fails when a file isn't there. Without it, it's read once it comes |
+| `longest(bytes)` | A longer line comes in parts: 262,144 |
+| `unfinished(ms)` | Gives a line without its end after so long, for a prompt or a progress bar. 0: waits for the end |
+| `limit(100, "wait")` | At most so many lines a second. The others come later, or with `"skip"` are left out |
+| `tick(ms)` | How often it looks: 50 |
+| `buffer(lines)` | So many lines wait for a slow reader, and then reading waits: 256 |
+
+`next()`, `next_within(ms)` and `lines` give a `Line!`. A file that can't be read is such a failure, once, and the tail goes on. `finish()` ends it once everything that is in the files now has been read, `close()` at once. `run(fn(line) -> ! { ... })` calls your function with each line.
+
+A `Line`:
+
+| | |
+|---|---|
+| `text` | Without its end (`\n` or `\r\n`). Bytes that aren't UTF-8 are `�`; `bytes()` has them |
+| `path`, `number` | Which file, and which line since it was opened |
+| `start`, `end` | Where it is in the file, in bytes |
+| `whole` | false for a part of a long line, and for one without its end |
+| `is_new_file` | The first line of a file that took the name or was emptied |
+| `skipped` | Bytes left out before it, by `limit(n, "skip")` |
+| `read_at` | When it was read |
+| `mark()` | For `after()` |
+
+A named pipe (`mkfifo`) can be followed too, and goes on when the next writer comes.
+
+## Every setting
+
+Of a watch, with what counts when you say nothing:
+
+| Setting | | |
+|---|---|---|
+| `only`, `ignore`, `gitignore`, `follow_links`, `kinds`, `also`, `filter`, `folders_whole`, `existing` | | [Which files](#which-files) |
+| `missing()` | off | A folder that isn't there is no failure: it's told when it comes |
+| `quiet(ms)` | 50 | Tells once nothing has changed for so long. 0: each change by itself |
+| `at_latest(ms)` | 1,000 | But never later than this after the first |
+| `tick(ms)` | 20 | How often the system is asked |
+| `by(...)` | `"automatic"` | Who says that something changed: `"system"` alone, or `"polling"`: comparing alone |
+| `every(ms)` | 1,000 | How often to compare, where the system tells nothing. 0: only when you call `look()` |
+| `contents()` | off | A file is written when its bytes are other ones, whatever its dates say. Reads every file |
+| `most(names)` | 2,000,000 | A tree with more names is refused |
+| `buffer(batches)` | 16 | So many wait for a slow reader |
+| `queue(bytes)` | 16 MB | What may wait between the system and this package |
+| `largest_gitignore(bytes)` | 1 MB | A larger one isn't read |
+
+## Permissions
+
+`binx check --permissions` shows one: **`c`**. BinX can't yet ask a system for changes, so 800 lines of C in the folder `c/` do. That C also reads the names, sizes and dates in the folders you name, and that is why there is no `files` in the list: a permission for C is a permission for anything, and that has to be said.
+
+What it does with it: it reads folders and `.gitignore` files, and the contents of files only for `contents()` and `tail`. It never writes, removes or connects to anything, and never runs a program. The [sandbox](https://github.com/binx-lang/compiler/blob/main/docs/sandbox.md) holds C too: give your program only the folders that it watches. On a Mac a sandbox also refuses the system's own messages about changes; then the package compares by itself (`watched()` says `compared`).
+
+[glob](https://github.com/binx-packages/glob), which comes along, needs nothing.
+
+SPEEDPLACE
+
+## How it works
+
+What the system says (inotify on Linux, FSEvents on a Mac) is only taken as a hint of where to look. The package knows what each folder held, looks at the names that were hinted at, and tells what is different. So it gives the same answers on both systems and when it compares by itself, it can't be wrong for long, and a queue that overflows only means looking at everything once.
+
+A rename is a name that went and one that came with the same thing behind it: the same number on the disk, made at the same moment.
+
+Calls to C never wait. A process of BinX asks every 20 ms, and that is the cost of doing nothing.
+
+## Limits
+
+- **Linux and macOS.** BinX has no Windows yet.
+- **A change is seen up to a tick (20 ms) later** than by a program that the system wakes. `quiet(0).tick(1)` makes that one millisecond, and costs more CPU.
+- **On a Mac** the system doesn't say who opened, read or closed a file, so those four kinds never come. With `quiet(0)` it may join what happened to one file within a few milliseconds.
+- **On Linux each folder takes one of the watches of its user** (`fs.inotify.max_user_watches`), and about 1 KB of the system's memory. When they run out, the message says what to do. A tree isn't told from its top there, and `fanotify`, which could, is for administrators.
+- **Writing through memory** (`mmap`) isn't told by either system. It's seen once the file's date changes and the folder is looked at.
+- **Another file system mounted in a watched folder** is seen when the folder is looked at again. Network disks are compared, and only what the network's server shows is seen.
+- **Two changes that leave the same size and date** look like none where the package compares. `contents()` reads the files.
+- **The path that you give is text.** Names in it can be anything.
+- **`.git/info/exclude` and git's own settings** are read at the start, and not again. The file for a whole computer (`core.excludesFile`) isn't read.
+- **A log that is emptied and filled again with the very same first bytes**, up to where it was read, between two looks: that can't be told from one that nobody touched. Compressed logs aren't unpacked.
+- **A network disk that hangs** holds up the call that asks it, and the other calls of this package with it.
+
+## Tests
+
+`./test.sh` runs them, and every line of the package has to run, on Linux and on a Mac. They watch real folders and wait until something is told, however long that takes, so a busy machine makes them slower and not wrong. A model that knows only what the package tells is compared with the disk after hundreds of random changes: names taken again, folders replaced while they are read, renames in circles. What no system can be made to say on request (a full queue, half of a rename) is pretended.
+
+## License
+
+Apache-2.0: see [LICENSE](LICENSE) and [NOTICE](NOTICE). Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).

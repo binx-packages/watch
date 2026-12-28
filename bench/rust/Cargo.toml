@@ -1,0 +1,12 @@
+[package]
+name = "watchbench"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+notify = "9"
+notify-debouncer-full = "0.8"
+
+[profile.release]
+lto = true
+codegen-units = 1

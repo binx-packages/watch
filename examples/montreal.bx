@@ -1,0 +1,57 @@
+/*
+  montreal: a café in Montreal gets its orders as files in a folder, and writes what it
+  does in a log. This program does something with each order as it comes, and shows the
+  log as it grows. A second process plays the café.
+
+    binx run montreal.bx
+*/
+
+import fs
+import time
+import watch
+
+fn main() -> ! {
+  let cafe = fs.temp_dir()
+  fs.make_dir("{cafe}/orders")
+  fs.write("{cafe}/day.log", "")
+
+  // Whole orders only: they are written under another name first, as a careful program
+  // does, and then renamed.
+  let orders = watch.tree("{cafe}/orders").only(["*.json"]).start()
+  let log = watch.tail("{cafe}/day.log").start()
+  spawn work(cafe)
+
+  var served = 0
+  while served < 3 {
+    match orders.next() {
+      some(batch) -> for change in batch.changes {
+        print("{change.name()}: {fs.read(change.path)}")
+        served++
+      }
+      none -> return
+    }
+  }
+
+  // Everything that is in the log by now, and then it ends.
+  log.finish()
+  for line in log.lines {
+    print("log {line?.number}: {line?.text}")
+  }
+  orders.close()
+}
+
+fn work(cafe: String) {
+  let orders = ["latte 5.25", "croissant 3.75", "bagel 4.50"]
+  for i in 0..orders.len() {
+    serve(cafe, i + 1, orders[i]) catch e {
+      print(e.message)
+    }
+    time.sleep(100)
+  }
+}
+
+fn serve(cafe: String, number: Int, order: String) -> ! {
+  fs.append("{cafe}/day.log", "order {number}: {order}\n")
+  fs.write("{cafe}/orders/{number}.part", order)
+  fs.rename("{cafe}/orders/{number}.part", "{cafe}/orders/{number}.json")
+}

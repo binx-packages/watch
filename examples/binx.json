@@ -1,0 +1,10 @@
+{
+  "name": "watch_examples",
+  "dependencies": {
+    "watch": ".."
+  },
+  "permissions": {
+    "glob": [],
+    "watch": ["c"]
+  }
+}
