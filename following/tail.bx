@@ -14,9 +14,9 @@ type Line {
   number: Int             // 1 is the first one read of this file
   start: Int              // where it starts in the file, in bytes
   end: Int                // and where the next one does
-  whole: Bool = true      // false for a part of a long line, or one without its end
-  is_new_file: Bool = false // the first one of a file that took the name, or was emptied
-  skipped: Int = 0        // bytes left out before it: see limit()
+  whole: Bool             // false for a part of a long line, or one without its end
+  is_new_file: Bool       // the first one of a file that took the name, or was emptied
+  skipped: Int            // bytes left out before it: see limit()
   read_at: time.Time
   private file: String = ""
   private exact: Bytes? = none

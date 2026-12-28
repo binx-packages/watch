@@ -7,6 +7,7 @@ import fs
 import helping
 import places.disk
 import places.system
+import time
 import watch
 
 fn test_paths_come_and_go_while_it_runs() -> ! {
@@ -26,6 +27,14 @@ fn test_paths_come_and_go_while_it_runs() -> ! {
   assert_eq(helping.after_look(w, top), ["made: b/deep/x"])
 
   w.remove("{top}/b")
+  helping.make(top, ["b/unseen"])
+  assert_eq(helping.after_look(w, top), [])
+
+  // Its place is given to the next one.
+  w.add_tree("{top}/b/deep")
+  helping.make(top, ["b/deep/z"])
+  assert_eq(helping.after_look(w, top), ["made: b/deep/z"])
+  w.remove("{top}/b/deep")
   fs.remove_all("{top}/b")
   helping.make(top, ["a/deep/y"])
   assert_eq(helping.after_look(w, top), ["made: a/deep/y", "made: a/deep/y"])
@@ -60,6 +69,13 @@ fn test_a_closed_watch() -> ! {
     some(_) -> panic("there was only one")
     none -> {}
   }
+  assert_eq(helping.why(w.watched()), "this watch is closed")
+}
+
+// It ends while the question is on its way.
+fn test_a_watch_that_ends_before_it_answers() {
+  let engine = spawn time.sleep(50)
+  let w = watch.Watch(channel(1), channel(1), engine)
   assert_eq(helping.why(w.watched()), "this watch is closed")
 }
 
@@ -152,6 +168,7 @@ fn test_a_folder_that_can_not_be_read() -> ! {
   assert_eq(batch.problems.len(), 1)
   assert_eq(batch.problems[0].error.message, shut)
   w.close()
+  assert_eq(helping.why(watch.tree("{top}/shut").start()), shut)
   fs.set_permissions("{top}/shut", "755")
 }
 

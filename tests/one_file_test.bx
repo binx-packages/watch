@@ -74,6 +74,7 @@ fn test_a_file_that_is_not_there_yet() -> ! {
   let top = helping.folder()
   let w = watch.file("{top}/later.txt").start()
   assert_eq(w.watched()?[0].is_there, false)
+  assert_eq(helping.after_look(w, top), [])
   helping.make(top, ["later.txt"])
   let _ = helping.until(w, top, ["made: later.txt"])
   w.close()

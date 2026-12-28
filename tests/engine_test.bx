@@ -5,7 +5,10 @@
 import fs
 import helping
 import os
+import places.disk.{Trouble}
 import places.system.{Hint}
+import seeing.tree.{Folder}
+import shared
 import time
 import watch
 import watching.running.{Answer, Ask, Engine}
@@ -118,6 +121,63 @@ fn test_a_watch_that_is_lost_in_the_system() -> ! {
   system.close(e.tree.key)
 }
 
+// ================================================================ what is looked at
+
+// A disk counts time in steps, so a file can be written twice at one date. The system
+// said it; it was forgotten when many names were looked at in one folder.
+fn test_written_twice_at_the_same_time() -> ! {
+  for others in [0, 100] {
+    let top = helping.folder()
+    helping.make(top, ["a.txt=12", "b.txt=12"])
+    var e = helping.engine(watch.tree(top))
+    quiet(e)
+    e.tree.folders[e.tree.folders.keys()[0]] = just_looked(e)
+    for name in ["a.txt", "in", "no"] {
+      say(e, system.WRITTEN, name)
+    }
+    for i in 0..others {
+      say(e, system.MADE, "{i}")
+    }
+    e.listen()
+    e.settle()
+    assert_eq(helping.told(e, top), ["written: a.txt"])
+    system.close(e.tree.key)
+  }
+}
+
+fn just_looked(e: Engine) -> Folder {
+  var f = e.tree.folder(e.tree.folders.keys()[0])
+  f.looked_ns = 0
+  f
+}
+
+fn test_a_name_that_is_left_out_from_now_on() -> ! {
+  let top = helping.folder()
+  helping.make(top, [".git/", ".gitignore=build/\n", "build=1"])
+  var e = helping.engine(watch.tree(top).gitignore())
+  fs.remove("{top}/build")
+  helping.make(top, ["build/a.txt"])
+  quiet(e)
+  say(e, system.GONE, "build")
+  e.listen()
+  e.settle()
+  assert_eq(helping.told(e, top), ["removed: build"])
+  system.close(e.tree.key)
+}
+
+fn test_a_way_that_became_a_circle() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["w/in/a.txt"])
+  var e = helping.engine(watch.tree("{top}/w/in"))
+  fs.remove_all("{top}/w")
+  helping.make(top, ["w->w"])
+  e.mark_all()
+  e.settle()
+  assert_eq(helping.told(e, "{top}/w"), ["removed: in/a.txt", "removed: in"])
+  assert_eq(e.waiting[0].problems[0].error.message, "could not read the folder \"{top}/w/in\": the path can't be used")
+  system.close(e.tree.key)
+}
+
 // ================================================================ one by one
 
 fn test_names_that_came_and_went() -> ! {
@@ -214,6 +274,23 @@ fn test_who_opens_and_closes() -> ! {
   system.close(e.tree.key)
 }
 
+fn test_who_opens_one_file() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a.txt=1", "b.txt=1"])
+  var e = helping.engine(watch.file("{top}/a.txt").also(["opened", "read"]))
+  quiet(e)
+  e.most_access = 1
+  let source = e.singles.sources.keys()[0]
+  for name in ["b.txt", "a.txt"] {
+    system.pretend(e.tree.key, Hint(source, system.OPENED | system.READ, 0, name))
+  }
+  e.listen()
+  e.settle()
+  assert_eq(helping.told(e, top), ["opened: a.txt"])
+  assert_eq(e.waiting[0].lost, true)
+  system.close(e.tree.key)
+}
+
 fn test_closed_after_writing() -> ! {
   // A Mac doesn't say it, and the README tells so.
   let top = helping.folder()
@@ -249,6 +326,35 @@ fn test_a_system_that_tells_nothing_is_compared() -> ! {
   helping.make(top, ["a/new/d.txt"])
   e.compare()
   assert_eq(helping.told(e, top), ["made: a/new/d.txt"])
+  e.add(Place("{top}/a", "file"))
+  assert_eq(helping.why_not(e.failure), "\"{top}/a\" is a folder: watch it with folder() or tree()")
+  e.add(Place("{top}/a/new/c.txt", "file"))
+  assert_eq(helping.why_not(e.failure), "could not watch \"{top}/a/new/c.txt\": the disk couldn't be read")
+
+  // The file that was heard until now is compared too.
+  e.waiting = []
+  fs.append("{top}/b.txt", "2")
+  e.singles.all[0].steps = []
+  e.mark_all()
+  e.settle()
+  assert_eq(helping.told(e, top), ["written: b.txt", "written: b.txt"])
+  assert_eq(e.waiting[0].problems.len(), 1)
   e.add(Place("{top}/a", "tree"))
   assert_eq(helping.why_not(e.failure), "could not watch \"{top}/a\": the disk couldn't be read")
+}
+
+fn test_a_system_that_does_not_begin() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a"])
+  let refused = fn(letter: Int) => system.Opened(0, Trouble(letter))
+  let why = helping.why(running.begin_with(watch.tree(top), shared.number(0), refused(102)))
+  assert(why.contains("ulimit -n"))
+  assert(helping.why(running.begin_with(watch.tree(top).by("system"), shared.number(0), refused(115))).contains("sandbox"))
+
+  // A sandbox may refuse it: then everything is compared.
+  var e = running.begin_with(watch.tree(top), shared.number(0), refused(115))?
+  assert_eq(e.watched()[0].compared, true)
+  fs.append("{top}/a", "1")
+  e.compare()
+  assert_eq(helping.told(e, top), ["written: a"])
 }

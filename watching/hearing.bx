@@ -16,9 +16,8 @@ import watching.settings
 // With more names than this to look at in one folder, all of it is read.
 let ONE_BY_ONE = 64
 
-// So many names that were only opened or closed fit in a batch, and so many are
-// remembered that came and went.
-let MOST_ACCESS = 100_000
+// So many names are remembered that came and went.
+let MOST_WENT = 100_000
 
 // A Mac tells a little late, also about what happened just before a watch began. For
 // so many milliseconds a name that isn't there and wasn't known is no news.
@@ -101,10 +100,7 @@ extend Engine {
 
   private var fn mark_in(self, at: String, hint: Hint) {
     let spot = self.tree.spot(at, hint.path)
-    let f = match self.tree.folders[spot.at] {
-      some(folder) -> folder
-      none -> return
-    }
+    let f = self.tree.folder(spot.at)
     if hint.what & system.LOST != 0 {
       self.lose()
       return
@@ -121,11 +117,14 @@ extend Engine {
       return
     }
     self.touch()
+    if hint.what & system.WRITTEN != 0 {
+      self.tree.written[tree.place(f.root, disk.join(f.path, spot.name))] = true
+    }
     var d = self.dirty[spot.at] ?? Dirty()
     if d.all {
       return
     }
-    d.names[spot.name] = (d.names[spot.name] ?? 0) | hint.what
+    d.names[spot.name] = true
     self.dirty[spot.at] = d.names.len() > ONE_BY_ONE ? Dirty(true) : d
   }
 
@@ -135,12 +134,10 @@ extend Engine {
     let stub = hint.what & system.IS_FOLDER != 0 ? "d" : "f"
     for at in self.tree.sources[hint.source] ?? [] {
       let spot = self.tree.spot(at, hint.path)
-      match self.tree.folders[spot.at] {
-        some(f) -> if spot.name != "" and not self.tree.leaves_out(f, spot.name, stub == "d") {
-          let facts = listing.facts_of(f.list, spot.name)
-          self.tell_access(hint.what, disk.join(f.path, spot.name), f.inside, facts == "" ? stub : facts)
-        }
-        none -> {}
+      let f = self.tree.folder(spot.at)
+      if spot.name != "" and not self.tree.leaves_out(f, spot.name, stub == "d") {
+        let facts = listing.facts_of(f.list, spot.name)
+        self.tell_access(hint.what, disk.join(f.path, spot.name), f.inside, facts == "" ? stub : facts)
       }
     }
     for i in self.singles.sources[hint.source] ?? [] {
@@ -166,7 +163,7 @@ extend Engine {
       if self.how.quiet_ms > 0 and self.accessed.has(key) {
         continue
       }
-      if self.access.len() >= MOST_ACCESS {
+      if self.access.len() >= self.most_access {
         self.lost = true
         return
       }
@@ -213,7 +210,7 @@ extend Engine {
         self.tell_ghost(hint)
       }
       for c in changes {
-        if hint.what & system.TOUCHED != 0 and self.went.len() < MOST_ACCESS {
+        if hint.what & system.TOUCHED != 0 and self.went.len() < MOST_WENT {
           self.went[c.path] = c.kind == telling.Removed
         }
       }
@@ -231,10 +228,7 @@ extend Engine {
     let stub = hint.what & system.IS_FOLDER != 0 ? "d" : "f"
     for at in self.tree.sources[hint.source] ?? [] {
       let spot = self.tree.spot(at, hint.path)
-      let f = match self.tree.folders[spot.at] {
-        some(folder) -> folder
-        none -> continue
-      }
+      let f = self.tree.folder(spot.at)
       let path = disk.join(f.path, spot.name)
       if spot.name == "" or listing.facts_of(f.list, spot.name) != "" or self.tree.leaves_out(f, spot.name, stub == "d") {
         continue

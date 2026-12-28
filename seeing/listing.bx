@@ -57,16 +57,6 @@ fn rows(list: String) -> List[Row] {
   out
 }
 
-fn count(list: String) -> Int {
-  var n = 0
-  var at = 0
-  while at < list.len() {
-    at = name_end(list, at + 1) + 2 + disk.FACTS
-    n++
-  }
-  n
-}
-
 private fn written(row: Row) -> String {
   "/{row.name}\0/{row.facts}"
 }

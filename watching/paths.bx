@@ -99,7 +99,7 @@ extend Engine {
   }
 
   private var fn tell_found(self, items: List[tree.Item]) {
-    for c in telling.told(items, [], [], Telling(self.telling.choice, ["made"], self.telling.whole)) {
+    for c in telling.told(items, [], [], Telling(self.telling.choice, ["made"], self.telling.whole, none)) {
       var found = c
       found.kind = "found"
       if self.telling.wants(found) {

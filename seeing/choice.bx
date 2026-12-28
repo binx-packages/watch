@@ -10,10 +10,10 @@ import places.disk
 // ================================================================ patterns
 
 type Choice {
-  only: Patterns? = none
-  ignored: Patterns? = none
-  gitignore: Bool = false
-  largest: Int = 1_048_576 // bytes of a file with rules
+  only: Patterns?
+  ignored: Patterns?
+  gitignore: Bool
+  largest: Int // bytes of a file with rules
 
   // Whether a name isn't looked at. `inside`: the path in the folder that is
   // watched.

@@ -69,11 +69,11 @@ type Trouble {
 }
 
 type Settings {
-  choice: Choice = Choice()
-  follow: Bool = false    // go into the folders that links lead to
-  compare: Int = 0        // 0: where the system can't tell; 1: always; -1: never
-  contents: Bool = false  // what is in a file counts, and not its dates
-  most: Int = 2_000_000   // names
+  choice: Choice
+  follow: Bool            // go into the folders that links lead to
+  compare: Int            // 0: where the system can't tell; 1: always; -1: never
+  contents: Bool          // what is in a file counts, and not its dates
+  most: Int               // names
 }
 
 type Tree {
@@ -84,6 +84,7 @@ type Tree {
   sources: Map[Int, List[String]] = {}
   names: Int = 0
   sums: Map[String, Int] = {}
+  written: Map[String, Bool] = {} // places of files that the system says were written
 
   // Found, and not told yet.
   made: List[Item] = []
@@ -254,10 +255,7 @@ type Tree {
     var out = Spot(at, "")
     for part in path.split("/") {
       if out.name != "" {
-        let below = match self.folders[out.at] {
-          some(f) -> place(f.root, disk.join(f.path, out.name))
-          none -> return out
-        }
+        let below = disk.join(out.at, out.name)
         if not self.folders.has(below) {
           return out
         }
@@ -266,6 +264,11 @@ type Tree {
       out.name = part
     }
     out
+  }
+
+  // One that is known.
+  fn folder(self, at: String) -> Folder {
+    self.folders[at] ?? panic("watch: a folder that isn't known: {disk.shown(at)}")
   }
 
   fn is_full(self) -> Bool {

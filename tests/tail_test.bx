@@ -4,9 +4,11 @@
 */
 
 import command
+import following.reading.{Reader}
 import fs
 import helping
 import math
+import shared
 import time
 import watch
 
@@ -347,6 +349,36 @@ fn test_several_files() -> ! {
   assert_eq(got, ["a.log 1", "b.log 2", "b.log 3"])
   t.finish()
   assert_eq(all(t).len(), 0)
+}
+
+fn test_files_that_end_one_by_one() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a.log=1\n", "b.log=2\n"])
+  let t = watch.tail_all(["{top}/a.log", "{top}/b.log"]).this_file().tick(5).start()
+  fs.remove("{top}/a.log")
+  assert(is_silent(t))
+  fs.append("{top}/b.log", "3\n")
+  assert_eq(next(t, 1), ["1:3"])
+  fs.remove("{top}/b.log")
+  assert_eq(all(t).len(), 0)
+}
+
+fn test_a_number_that_is_taken() -> ! {
+  let log = "{helping.folder()}/app.log"
+  fs.write(log, "one\n")
+  let lines: Channel[watch.Line!] = channel(4)
+  var r = Reader(watch.tail_all([log, log]).from_start(), lines, shared.table())
+  r.begin_all()
+  r.open_as(r.files[0].key, 1)
+  assert(r.files[1].key != r.files[0].key)
+  assert_eq(r.keys.keys().len(), 3)
+
+  // By another tail: the next number is taken.
+  var other = Reader(watch.tail(log), lines, shared.table())
+  other.begin_all()
+  other.open_as(r.files[0].key, 0)
+  assert(other.files[0].key > r.files[0].key)
+  assert_eq(other.keys.keys().len(), 2)
 }
 
 fn test_finishes_with_what_is_there() -> ! {

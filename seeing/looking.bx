@@ -4,15 +4,14 @@
 */
 
 import places.disk
-import places.system
 import seeing.listing.{Difference}
 import seeing.tree.{Folder, Item, Pair, Tree, Trouble, place}
 import time
 
 // What was said about a folder and hasn't been looked at.
 type Dirty {
-  all: Bool = false              // look at every name
-  names: Map[String, Int] = {}   // or at these; with what was said
+  all: Bool = false               // look at every name
+  names: Map[String, Bool] = {}   // or at these
 }
 
 // A file that was written so short before it was looked at may be written again
@@ -54,7 +53,7 @@ extend Tree {
     }
     self.folders[at] = new
     for d in found {
-      self.take(f, d, (dirty.names[d.name] ?? 0) & system.WRITTEN != 0)
+      self.take(f, d, self.written.has(place(f.root, disk.join(f.path, d.name))))
     }
     self.look_closer(f, new, dirty, trust)
     if self.set.choice.gitignore {
@@ -68,9 +67,19 @@ extend Tree {
 
   // Files that look the same as before, and aren't.
   private var fn look_closer(self, was: Folder, now: Folder, dirty: Dirty, trust: Bool) {
-    for name in dirty.names.keys() {
+    var names: List[String] = []
+    if self.written.len() > 0 {
+      if dirty.all {
+        for row in listing.rows(now.list) {
+          names.push(row.name)
+        }
+      } else {
+        names = dirty.names.keys()
+      }
+    }
+    for name in names {
       let facts = listing.facts_of(now.list, name)
-      if (dirty.names[name] ?? 0) & system.WRITTEN == 0 or facts == "" or disk.is_folder(facts) {
+      if facts == "" or disk.is_folder(facts) or not self.written.has(place(now.root, disk.join(now.path, name))) {
         continue
       }
       let recent = disk.number(facts, disk.CHANGED, 11) > was.looked_ns - STEP_NS
@@ -166,7 +175,7 @@ extend Tree {
 
   // Another folder took its place: what is in both is compared, by name.
   var fn again(self, at: String, facts: String) {
-    let f = self.folders[at] ?? panic("watch: a folder that isn't known")
+    let f = self.folder(at)
     let gone = self.gone
     let made = self.made
     self.gone = []
@@ -211,7 +220,7 @@ extend Tree {
   // Another .gitignore: some names count from now on, and others don't any more.
   // That is no change on the disk, so nothing is said about those.
   private var fn other_rules(self, at: String) {
-    let f = self.folders[at] ?? panic("watch: a folder that isn't known")
+    let f = self.folder(at)
     let made = self.made
     let gone = self.gone
     let before = self.folders
@@ -221,24 +230,45 @@ extend Tree {
     let new_gone = self.gone
     self.made = made
     self.gone = gone
-    for item in new_made.slice(made.len(), new_made.len()) {
-      if self.counted(before, item) {
+
+    // A folder that came a moment ago was read with the old rules.
+    let dropped = new_gone.slice(gone.len(), new_gone.len())
+    var ignored: Map[String, Bool] = {}
+    for item in dropped {
+      ignored[item.path] = true
+    }
+    for item in self.counted(after, dropped) {
+      ignored.remove(item.path)
+    }
+    self.made = []
+    for item in made {
+      if not ignored.has(item.path) {
         self.made.push(item)
       }
     }
-    for item in new_gone.slice(gone.len(), new_gone.len()) {
-      if self.counted(after, item) {
-        self.gone.push(item)
-      }
-    }
+    self.made.append(self.counted(before, new_made.slice(made.len(), new_made.len())))
+    self.gone.append(self.counted(after, dropped))
   }
 
-  // Whether an item counts by the rules of these folders.
-  private fn counted(self, folders: Map[String, Folder], item: Item) -> Bool {
-    match folders[place(item.root, disk.folder_of(item.path))] {
-      some(f) -> not self.leaves_out(f, item.path.slice(disk.name_at(item.path), item.path.len()), disk.is_folder(item.facts))
-      none -> false
+  // The items that count by the rules of these folders. A folder that isn't among them
+  // came or went as well: what is in it counts when it does itself. It's always before
+  // what is in it.
+  private fn counted(self, folders: Map[String, Folder], items: List[Item]) -> List[Item] {
+    var out: List[Item] = []
+    var whole: Map[String, Bool] = {}
+    for item in items {
+      let folder = disk.folder_of(item.path)
+      let name = item.path.slice(disk.name_at(item.path), item.path.len())
+      let counts = match folders[place(item.root, folder)] {
+        some(f) -> not self.leaves_out(f, name, disk.is_folder(item.facts))
+        none -> whole.has(folder)
+      }
+      if counts {
+        whole[item.path] = true
+        out.push(item)
+      }
     }
+    out
   }
 }
 

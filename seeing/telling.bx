@@ -29,12 +29,12 @@ type Change {
   what: What              // a file, a folder, a link
   old_path: String = ""   // before a rename
   inside: String          // the path in the folder that is watched: "main.bx"
-  now: Info? = none       // none when it has gone
-  before: Info? = none    // what was known; none when it's new
-  along: Bool = false     // it came, went or moved with the folder it's in
-  private exact: String = ""
+  now: Info?              // none when it has gone
+  before: Info?           // what was known; none when it's new
+  along: Bool             // it came, went or moved with the folder it's in
+  private exact: String
   private old_exact: String = ""
-  private from: Int = 0 // where `inside` starts in `exact`
+  private from: Int // where `inside` starts in `exact`
 
   // "main.bx"
   fn name(self) -> String {
@@ -72,13 +72,13 @@ type Problem {
 
 // What happened together.
 type Batch {
-  changes: List[Change] = []
+  changes: List[Change]
 
   // The system had too much to say, and some of it was lost. Everything was looked at
   // again, so `changes` is right about what is there now; what came and went in
   // between isn't in it.
-  lost: Bool = false
-  problems: List[Problem] = []
+  lost: Bool
+  problems: List[Problem]
   began: time.Time // when the first of it was noticed
 
   fn has(self, kind: Kind) -> Bool {
@@ -106,10 +106,10 @@ type Batch {
 
 // What is told.
 type Telling {
-  choice: Choice = Choice()
-  kinds: List[Kind] = [Made, Written, Renamed, Removed, Permissions, Found]
-  whole: Bool = false                       // a folder alone, without all that came along
-  test: (fn(Change) -> Bool)? = none
+  choice: Choice
+  kinds: List[Kind]
+  whole: Bool                               // a folder alone, without all that came along
+  test: (fn(Change) -> Bool)?
 
   fn wants(self, c: Change) -> Bool {
     if (self.whole and c.along) or not self.kinds.contains(c.kind) {

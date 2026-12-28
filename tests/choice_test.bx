@@ -85,6 +85,31 @@ fn test_other_rules_are_no_change_on_the_disk() -> ! {
   helping.make(top, ["in/new.log", "in/new.txt", "in/new.md"])
   assert_eq(helping.after_look(w, top), ["written: .gitignore", "made: in/new.md"])
 
+  // A folder that is made at the same time is new, with what is in it.
+  fs.write("{top}/.gitignore", "*.txt\n*.old\n")
+  helping.make(top, ["made/now/a.md", "made/now/b.old", "in/more/c.md"])
+  fs.remove_all("{top}/in/more")
+  helping.make(top, ["in/deep/c.md"])
+  assert_eq(helping.after_look(w, top), [
+    "written: .gitignore",
+    "made: in/deep",
+    "made: in/deep/c.md",
+    "made: made",
+    "made: made/now",
+    "made: made/now/a.md"
+  ])
+  fs.write("{top}/.gitignore", "*.txt\n")
+  fs.remove_all("{top}/made")
+  fs.remove_all("{top}/in/deep")
+  assert_eq(helping.after_look(w, top), [
+    "written: .gitignore",
+    "removed: made/now/a.md",
+    "removed: made/now",
+    "removed: made",
+    "removed: in/deep/c.md",
+    "removed: in/deep"
+  ])
+
   // From now on they count the other way round.
   fs.append("{top}/a.log", "1")
   fs.append("{top}/b.txt", "1")
@@ -183,6 +208,21 @@ fn test_links_that_are_followed() -> ! {
   assert(not found.contains("found: a/b/up/a"))
   fs.append("{top}/out/b.txt", "2")
   let _ = helping.until(w, "{top}/in", ["written: link/b.txt"])
+  w.close()
+}
+
+fn test_two_links_to_one_folder() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["out/b.txt=1", "in/one->../out", "in/two->../out"])
+  let w = watch.tree("{top}/in").follow_links().start()
+  fs.append("{top}/out/b.txt", "2")
+  let _ = helping.until(w, "{top}/in", ["written: one/b.txt", "written: two/b.txt"])
+
+  // What is left of them still hears.
+  fs.remove("{top}/in/one")
+  let _ = helping.until(w, "{top}/in", ["removed: one/b.txt", "removed: one"])
+  fs.append("{top}/out/b.txt", "2")
+  let _ = helping.until(w, "{top}/in", ["written: two/b.txt"])
   w.close()
 }
 

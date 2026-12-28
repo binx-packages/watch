@@ -18,7 +18,6 @@ extern fn watch_say(key: Int, id: Int, what: Int, pair: Int, path: String)
 let MADE = 1
 let GONE = 2
 let WRITTEN = 4
-let DETAILS = 8
 let MOVED_FROM = 16
 let MOVED_TO = 32
 let IS_FOLDER = 64
@@ -30,7 +29,7 @@ let CLOSED = 2_048
 let CLOSED_UNWRITTEN = 4_096
 let ACCESS = 7_680  // the four before this
 let TOUCHED = 8_192
-let CHANGES = 8_639 // all but ACCESS and IS_FOLDER
+let CHANGES = 8_639 // all but ACCESS and IS_FOLDER; 8 is about permissions and dates
 
 type Hint {
   source: Int
@@ -47,7 +46,7 @@ type Said {
 
 type Opened {
   key: Int
-  trouble: Trouble = Trouble()
+  trouble: Trouble
 }
 
 // A new watch: `wants` is OPENED and its like, `room` the bytes that may wait. Its

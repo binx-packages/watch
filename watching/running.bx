@@ -73,6 +73,7 @@ type Engine {
   began: time.Time
   lost: Bool = false
   access: List[Change] = []
+  most_access: Int = 100_000 // names that were only opened or closed, in one batch
   accessed: Map[String, Bool] = {}
   next_compare: Int = 0
 
@@ -160,6 +161,7 @@ type Engine {
     for at in folders.keys() {
       self.tree.look_at(at, folders[at] ?? Dirty(), each)
     }
+    self.tree.written = {}
     let roots = self.dirty_roots.keys()
     self.dirty_roots = {}
     for i in roots {
@@ -283,7 +285,10 @@ fn run(how: Watching, number: shared.Number, asks: Channel[Ask], batches: Channe
 }
 
 fn begin(how: Watching, number: shared.Number) -> Engine! {
-  let opened = system.open(settings.wants(how.kinds_told), how.room)
+  begin_with(how, number, system.open(settings.wants(how.kinds_told), how.room))
+}
+
+fn begin_with(how: Watching, number: shared.Number, opened: system.Opened) -> Engine! {
   let compares = opened.trouble.letter != 0 and how.who == settings.Automatic and opened.trouble.letter == 115
   if opened.trouble.letter != 0 and how.who != settings.Polling and not compares {
     return system.failure(how.places[0].path, opened.trouble.letter)

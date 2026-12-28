@@ -28,8 +28,8 @@ type Single {
 
 type Singles {
   key: Int
-  compare: Int = 0       // as in the settings of a tree
-  contents: Bool = false
+  compare: Int           // as in the settings of a tree
+  contents: Bool
   all: List[Single] = []
   sources: Map[Int, List[Int]] = {} // which files a source is about
   unused: List[Int] = []

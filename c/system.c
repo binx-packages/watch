@@ -286,6 +286,11 @@ static int64_t add(watch *w, const char *path, bool top, bool flat) {
     int code = errno;
     close(fd);
     if (known < 0) return -letter_of(code);
+    /* The same folder is the same source, as on Linux. */
+    size_t real_len = strcmp(real, "/") ? strlen(real) : 0;
+    for (source *s = w->sources; s; s = s->next) {
+        if (s->flat == flat && s->real_len == real_len && !memcmp(s->real, real, real_len)) return s->id;
+    }
     source *s = calloc(1, sizeof *s);
     char *copy = strdup(real);
     if (!s || !copy) {
@@ -296,7 +301,7 @@ static int64_t add(watch *w, const char *path, bool top, bool flat) {
     s->id = ++w->last;
     s->of = w;
     s->real = copy;
-    s->real_len = strcmp(real, "/") ? strlen(real) : 0;
+    s->real_len = real_len;
     s->flat = flat;
     ref name = fs.text(NULL, real, 0x08000100); /* UTF-8 */
     ref names = name ? fs.list(NULL, &name, 1, fs.callbacks) : NULL;

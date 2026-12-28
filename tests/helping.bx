@@ -72,11 +72,8 @@ fn until(w: watch.Watch, top: String, wanted: List[String]) -> List[String] {
     if missing.len() == 0 {
       return out
     }
-    match w.next_within(PATIENCE) {
-      Message(batch) -> out.append(texts(top, batch.changes))
-      TimedOut -> panic("never told: {missing.join(", ")}\ntold: {out.join(", ")}")
-      Closed -> panic("the watch ended before: {missing.join(", ")}")
-    }
+    let batch = one_within(w) ?? panic("never told: {missing.join(", ")}\ntold: {out.join(", ")}")
+    out.append(texts(top, batch.changes))
   }
 }
 
@@ -112,10 +109,16 @@ fn told(e: Engine, top: String) -> List[String] {
 
 // The next batch, whole.
 fn next(w: watch.Watch) -> Batch {
+  one_within(w) ?? panic("no batch came")
+}
+
+private fn one_within(w: watch.Watch) -> Batch? {
+  var got: Batch? = none
   match w.next_within(PATIENCE) {
-    Message(batch) -> batch
-    TimedOut, Closed -> panic("no batch came")
+    Message(batch) -> got = batch
+    TimedOut, Closed -> {}
   }
+  got
 }
 
 // What went wrong: "" when nothing did.
@@ -127,8 +130,5 @@ fn why[T](result: T!) -> String {
 }
 
 fn why_not(failure: Error?) -> String {
-  match failure {
-    some(e) -> e.message
-    none -> ""
-  }
+  (failure ?? error("")).message
 }

@@ -105,15 +105,25 @@ type Reader {
   // ------------------------------------------------------------ opening
 
   var fn open(self, i: Int) {
+    self.open_as(time.now_ns(), i)
+  }
+
+  // Under this number, or the first free one after it.
+  var fn open_as(self, first: Int, i: Int) {
     let path = self.files[i].path
-    var key = time.now_ns()
-    self.keys.put(key, true)
-    var answer = watch_follow(key, path)
+    var key = first
+    var answer = "-k"
     while answer == "-k" {
-      self.keys.forget(key)
-      key++
+      // One of its own stays in the table, or the guard wouldn't close it.
+      while self.keys.has(key) {
+        key++
+      }
       self.keys.put(key, true)
       answer = watch_follow(key, path)
+      if answer == "-k" {
+        self.keys.forget(key)
+        key++
+      }
     }
     let looked = disk.read_answer(answer)
     self.files[i].facts = looked.facts
