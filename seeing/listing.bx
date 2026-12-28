@@ -1,0 +1,149 @@
+/*
+  listing: what a folder held, as the one text that places/disk.bx describes, and
+  what is different in two of them.
+
+  Both are sorted, so they are read side by side, once. Most of the time they are
+  the same text, and then nothing is read at all.
+*/
+
+import places.disk
+
+// One name in a listing.
+type Row {
+  name: String
+  facts: String
+}
+
+enum Side {
+  New
+  Gone
+  Both
+}
+
+type Difference {
+  side: Side
+  name: String
+  was: String // facts, "" when it wasn't there
+  now: String
+}
+
+// Where the name that starts at `at` ends.
+private fn name_end(list: String, at: Int) -> Int {
+  var i = at
+  while list.byte(i) != 0 or list.byte(i + 1) != 47 {
+    i++
+  }
+  i
+}
+
+private fn row_at(list: String, at: Int) -> Row {
+  let end = name_end(list, at + 1)
+  Row(list.slice(at + 1, end), list.slice(end + 2, end + 2 + disk.FACTS))
+}
+
+// How many letters a name takes in a listing.
+private fn length(row: Row) -> Int {
+  row.name.len() + 3 + disk.FACTS
+}
+
+fn rows(list: String) -> List[Row] {
+  var out: List[Row] = []
+  var at = 0
+  while at < list.len() {
+    let row = row_at(list, at)
+    out.push(row)
+    at += length(row)
+  }
+  out
+}
+
+fn count(list: String) -> Int {
+  var n = 0
+  var at = 0
+  while at < list.len() {
+    at = name_end(list, at + 1) + 2 + disk.FACTS
+    n++
+  }
+  n
+}
+
+private fn written(row: Row) -> String {
+  "/{row.name}\0/{row.facts}"
+}
+
+fn from_rows(all: List[Row]) -> String {
+  var parts: List[String] = []
+  for row in all {
+    parts.push(written(row))
+  }
+  parts.join("")
+}
+
+// Where a name is, or -1.
+private fn place(list: String, name: String) -> Int {
+  list.find("/{name}\0/") ?? -1
+}
+
+// The facts of a name, "" when it isn't there.
+fn facts_of(list: String, name: String) -> String {
+  let at = place(list, name)
+  at < 0 ? "" : list.slice(at + name.len() + 3, at + name.len() + 3 + disk.FACTS)
+}
+
+// The listing with other facts for a name: "" takes it out.
+fn with(list: String, name: String, facts: String) -> String {
+  let new = facts == "" ? "" : written(Row(name, facts))
+  let at = place(list, name)
+  if at >= 0 {
+    return list.slice(0, at) + new + list.slice(at + name.len() + 3 + disk.FACTS, list.len())
+  }
+
+  // Before the first name that is larger.
+  var i = 0
+  while i < list.len() {
+    let row = row_at(list, i)
+    if row.name > name {
+      break
+    }
+    i += length(row)
+  }
+  list.slice(0, i) + new + list.slice(i, list.len())
+}
+
+fn differences(was: String, now: String) -> List[Difference] {
+  var out: List[Difference] = []
+  if was == now {
+    return out
+  }
+  var a = 0
+  var b = 0
+  while a < was.len() or b < now.len() {
+    if a == was.len() {
+      let new = row_at(now, b)
+      out.push(Difference(New, new.name, "", new.facts))
+      b += length(new)
+      continue
+    }
+    let old = row_at(was, a)
+    if b == now.len() {
+      out.push(Difference(Gone, old.name, old.facts, ""))
+      a += length(old)
+      continue
+    }
+    let new = row_at(now, b)
+    if old.name == new.name {
+      if old.facts != new.facts {
+        out.push(Difference(Both, old.name, old.facts, new.facts))
+      }
+      a += length(old)
+      b += length(new)
+    } else if old.name < new.name {
+      out.push(Difference(Gone, old.name, old.facts, ""))
+      a += length(old)
+    } else {
+      out.push(Difference(New, new.name, "", new.facts))
+      b += length(new)
+    }
+  }
+  out
+}

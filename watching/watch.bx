@@ -1,0 +1,90 @@
+/*
+  watch: a running one, for the program. All it does is send a question to the
+  process that watches (watching/running.bx) and wait for the answer. It can be given
+  to other processes: they all talk to the same one.
+*/
+
+import process
+import seeing.telling.{Batch}
+import shared
+import watching.running.{Answer, Ask, Question, Watched}
+import watching.settings.{Watching}
+
+type Watch {
+  // What changed, together: `for batch in w.batches { ... }`. It ends when the watch
+  // is closed.
+  batches: Channel[Batch]
+  private asks: Channel[Ask]
+  private engine: Process
+
+  // Waits for the next changes. None when the watch is closed.
+  fn next(self) -> Batch? {
+    self.batches.receive()
+  }
+
+  // The same for at most so long: Message(batch), TimedOut or Closed.
+  fn next_within(self, ms: Int) -> Received[Batch] {
+    self.batches.receive_within(ms)
+  }
+
+  // Also watches a folder with all that is in its folders. When it's watched already,
+  // nothing happens.
+  fn add_tree(self, path: String) -> ! {
+    let _ = self.ask(running.Add(path, "tree"))
+  }
+
+  fn add_folder(self, path: String) -> ! {
+    let _ = self.ask(running.Add(path, "folder"))
+  }
+
+  fn add_file(self, path: String) -> ! {
+    let _ = self.ask(running.Add(path, "file"))
+  }
+
+  // Stops watching one of the paths that were given, written the same way. NotFound
+  // when it isn't one.
+  fn remove(self, path: String) -> ! {
+    let _ = self.ask(running.Remove(path))
+  }
+
+  // What is watched, in the order it was given.
+  fn watched(self) -> List[Watched]! {
+    self.ask(running.What).watched
+  }
+
+  // Looks at everything now, without waiting for the system. When it's done, what it
+  // found is among the batches.
+  fn look(self) -> ! {
+    let _ = self.ask(running.Look)
+  }
+
+  // Stops, and gives back what the system lent. Batches that nobody took can still be
+  // read. Closing twice is fine.
+  fn close(self) {
+    let _ = self.ask(running.Close) catch _ { Answer() }
+  }
+
+  private fn ask(self, question: Question) -> Answer! {
+    let answer: Channel[Answer!] = channel(1)
+    self.asks.send(Ask(question, answer))
+    while true {
+      match answer.receive_within(running.PATIENCE) {
+        Message(got) -> return got
+        TimedOut, Closed -> if self.engine.ended() {
+          return Unavailable("this watch is closed")
+        }
+      }
+    }
+  }
+}
+
+fn start(how: Watching) -> Watch! {
+  let batches: Channel[Batch] = channel(how.batches_kept)
+  let asks: Channel[Ask] = channel()
+  let ready: Channel[Answer!] = channel(1)
+  let key = shared.number(0)
+  let engine = spawn running.run(how, key, asks, batches, ready)
+  spawn running.guard(engine, key, batches, ready)
+  let _ = (ready.receive() ?? panic("watch: it ended before it began"))?
+  Watch(batches, asks, engine)
+}

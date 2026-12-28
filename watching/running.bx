@@ -1,0 +1,321 @@
+/*
+  running: the process that watches. Between two looks at what the system said it
+  sleeps, on the channel where the program's questions come in.
+
+    hints       what the system said, or that some of it was lost
+    marks       which names to look at (seeing/looking.bx, seeing/single.bx)
+    settles     when it's been quiet for a while: looks, and makes a batch
+    hands over  the batch, once there is room for it
+
+  A slow reader costs no memory: while a batch waits, names are only marked.
+*/
+
+import places.disk
+import places.system
+import process
+import seeing.choice
+import seeing.looking.{Dirty}
+import seeing.single.{Singles}
+import seeing.telling.{Batch, Change, Problem, Telling}
+import seeing.tree.{Settings, Tree}
+import shared
+import time
+import watching.hearing
+import watching.paths
+import watching.settings.{Reach, Watching}
+
+// How long a question waits before it asks whether anybody is still there.
+let PATIENCE = 200
+
+// ================================================================ questions
+
+enum Question {
+  Add(path: String, reach: Reach)
+  Remove(path: String)
+  What
+  Look
+  Close
+}
+
+type Ask {
+  question: Question
+  answer: Channel[Answer!]
+}
+
+type Answer {
+  watched: List[Watched] = []
+}
+
+// One of the paths that were given.
+type Watched {
+  path: String
+  reach: Reach      // "tree", "folder" or "file"
+  is_there: Bool    // false while it's gone: it's told when it comes back
+  compared: Bool    // the system doesn't tell about it, or not about all of it
+}
+
+// ================================================================ the process
+
+type Engine {
+  how: Watching
+  telling: Telling
+  number: shared.Number // of the watch in C, for the guard
+  tree: Tree
+  singles: Singles
+  places: List[Known] = []
+
+  // Marked, and since when: the first and the last time, in milliseconds.
+  dirty: Map[String, Dirty] = {}
+  dirty_files: Map[Int, Bool] = {}
+  dirty_roots: Map[Int, Bool] = {}
+  since: Int = -1
+  latest: Int = 0
+  began: time.Time
+  lost: Bool = false
+  access: List[Change] = []
+  accessed: Map[String, Bool] = {}
+  next_compare: Int = 0
+
+  // Made, and not handed over yet.
+  waiting: List[Batch] = []
+
+  // One by one (quiet 0): names that came and went before they were looked at.
+  ghosts: Map[String, Bool] = {}
+  went: Map[String, Bool] = {}
+  told: List[Change] = []
+
+  // Why the last `add` didn't work.
+  failure: Error? = none
+
+  // ------------------------------------------------------------ the turns
+
+  var fn go(self, asks: Channel[Ask], batches: Channel[Batch]) {
+    while true {
+      self.hand_over(batches)
+      match asks.receive_within(self.pause()) {
+        Message(ask) -> {
+          let close = ask.question == Close
+          self.answer(ask)
+          if close {
+            return
+          }
+        }
+        TimedOut, Closed -> {}
+      }
+      self.turn()
+    }
+  }
+
+  private var fn turn(self) {
+    let each = self.how.quiet_ms == 0
+    if self.tree.set.compare <= 0 and not (each and self.waiting.len() > 0) {
+      self.listen()
+    }
+    if self.waiting.len() > 0 {
+      return
+    }
+    let now = time.now_ms()
+    let due = self.since >= 0 and (now - self.latest >= self.how.quiet_ms or now - self.since >= self.how.most_ms)
+    if due {
+      self.settle()
+    }
+    if self.how.every_ms > 0 and now >= self.next_compare and (self.since < 0 or now >= self.next_compare + self.how.most_ms) {
+      self.compare()
+      self.next_compare = time.now_ms() + self.how.every_ms
+    }
+  }
+
+  // How long to sleep, in milliseconds.
+  private fn pause(self) -> Int {
+    if self.waiting.len() > 0 or self.tree.set.compare <= 0 {
+      return self.how.tick_ms
+    }
+    if self.how.every_ms == 0 {
+      return 60_000
+    }
+    let left = self.next_compare - time.now_ms()
+    left > 0 ? left : 0
+  }
+
+  private var fn hand_over(self, batches: Channel[Batch]) {
+    while self.waiting.len() > 0 and batches.send_within(self.waiting[0], 0) {
+      self.waiting.remove_at(0)
+    }
+  }
+
+  // ------------------------------------------------------------ looking
+
+  // Looks at all that is marked, and makes a batch of what is different.
+  var fn settle(self) {
+    self.look()
+    self.note(telling.told(self.made(), self.gone(), self.changed(), self.telling))
+    self.finish()
+  }
+
+  private var fn look(self) {
+    let each = self.how.quiet_ms == 0
+    let folders = self.dirty
+    self.dirty = {}
+    for at in folders.keys() {
+      self.tree.look_at(at, folders[at] ?? Dirty(), each)
+    }
+    let roots = self.dirty_roots.keys()
+    self.dirty_roots = {}
+    for i in roots {
+      self.tree.check(i)
+    }
+    let files = self.dirty_files
+    self.dirty_files = {}
+    for i in files.keys() {
+      self.singles.look_at(i, files[i] ?? false)
+    }
+    self.since = -1
+  }
+
+  // What the system doesn't tell: folders on other computers, a root that comes back.
+  private var fn compare(self) {
+    for at in self.tree.compared.keys() {
+      self.dirty[at] = Dirty(true)
+    }
+    for i in 0..self.tree.roots.len() {
+      self.dirty_roots[i] = true
+    }
+    for i in 0..self.singles.all.len() {
+      self.dirty_files[i] = self.dirty_files[i] ?? false
+    }
+    self.began = time.now()
+    self.settle()
+  }
+
+  private fn made(self) -> List[tree.Item] {
+    var out = self.tree.made
+    out.append(self.singles.made)
+    out
+  }
+
+  private fn gone(self) -> List[tree.Item] {
+    var out = self.tree.gone
+    out.append(self.singles.gone)
+    out
+  }
+
+  private fn changed(self) -> List[tree.Pair] {
+    var out = self.tree.changed
+    out.append(self.singles.changed)
+    out
+  }
+
+  // Keeps what is to be told, and forgets what it was made from.
+  private var fn note(self, changes: List[Change]) {
+    self.told.append(changes)
+    self.tree.made = []
+    self.tree.gone = []
+    self.tree.changed = []
+    self.singles.made = []
+    self.singles.gone = []
+    self.singles.changed = []
+  }
+
+  private var fn finish(self) {
+    self.let_go()
+    self.told.append(self.access)
+    var problems: List[Problem] = []
+    for t in self.tree.troubles {
+      problems.push(Problem(disk.shown(t.path), t.error))
+    }
+    for t in self.singles.troubles {
+      problems.push(Problem(disk.shown(t.path), t.error))
+    }
+    if self.told.len() > 0 or problems.len() > 0 or self.lost {
+      self.waiting.push(Batch(self.told, self.lost, problems, self.began))
+    }
+    self.told = []
+    self.access = []
+    self.accessed = {}
+    self.lost = false
+    self.tree.troubles = []
+    self.singles.troubles = []
+  }
+
+  // Sources that nobody needs any more. A folder that is watched for its own sake and
+  // for a file in it has one source for both.
+  private var fn let_go(self) {
+    var unused = self.tree.unused
+    unused.append(self.singles.unused)
+    self.tree.unused = []
+    self.singles.unused = []
+    for source in unused {
+      if not self.tree.sources.has(source) and not self.singles.sources.has(source) {
+        system.drop(self.tree.key, source)
+      }
+    }
+  }
+}
+
+// Where a path that was given is: in the tree's roots or among the single files.
+type Known {
+  path: String
+  reach: Reach
+  index: Int
+}
+
+fn guard(engine: Process, number: shared.Number, batches: Channel[Batch], ready: Channel[Answer!]) {
+  let _ = engine.wait()
+  system.close(number.get())
+  batches.close()
+  ready.close()
+}
+
+fn run(how: Watching, number: shared.Number, asks: Channel[Ask], batches: Channel[Batch], ready: Channel[Answer!]) {
+  let made = begin(how, number)
+  match made {
+    ok(first) -> {
+      var e = first
+      ready.send(Answer())
+      e.go(asks, batches)
+    }
+    err(e) -> {
+      let failed: Answer! = e
+      ready.send(failed)
+    }
+  }
+}
+
+private fn begin(how: Watching, number: shared.Number) -> Engine! {
+  let opened = system.open(settings.wants(how.kinds_told), how.room)
+  let compares = opened.trouble.letter != 0 and how.who == settings.Automatic and opened.trouble.letter == 115
+  if opened.trouble.letter != 0 and how.who != settings.Polling and not compares {
+    return system.failure(how.places[0].path, opened.trouble.letter)
+  }
+  number.set(opened.key)
+  let compare = compares ? 1 : match how.who {
+    Automatic -> 0
+    System -> -1
+    Polling -> 1
+  }
+  let only = choice.patterns(how.only_patterns)
+  let ignored = choice.patterns(how.ignore_patterns)
+  let chosen = choice.Choice(only, ignored, how.with_gitignore, how.largest_ignore)
+  var e = Engine(
+    how,
+    Telling(chosen, how.kinds_told, how.whole, how.test),
+    number,
+    Tree(opened.key, Settings(chosen, how.links, compare, how.compares_contents, how.most_names)),
+    Singles(opened.key, compare, how.compares_contents),
+    began: time.now()
+  )
+  e.telling.kinds.push("found")
+  for p in how.places {
+    e.add(p)
+    match e.failure {
+      some(error) -> {
+        system.close(opened.key)
+        return error
+      }
+      none -> {}
+    }
+  }
+  e.next_compare = time.now_ms() + how.every_ms
+  e.settle()
+  e
+}

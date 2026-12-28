@@ -1,0 +1,324 @@
+/*
+  telling: from what was found to what is told. A name that went and one that came
+  with the same thing behind it are one rename; names that nobody asked about are
+  left out; and the rest is put in an order in which it can be followed.
+*/
+
+import places.disk.{Info, What}
+import seeing.choice.{Choice}
+import seeing.tree.{Item, Pair}
+import time
+
+enum Kind {
+  Made = "made"
+  Written = "written"         // its contents, or it was replaced by another file
+  Renamed = "renamed"         // from `old_path` to `path`
+  Removed = "removed"
+  Permissions = "permissions" // or its owner
+  Attributes = "attributes"   // something else that is kept beside a file
+  Found = "found"             // it was there at the start: with `existing()`
+  Opened = "opened"           // the last four only on Linux
+  Read = "read"
+  Closed = "closed"           // after writing: the file is whole
+  ClosedUnwritten = "closed-unwritten"
+}
+
+type Change {
+  kind: Kind
+  path: String            // from the folder that was given: "src/main.bx" when it was `src`
+  what: What              // a file, a folder, a link
+  old_path: String = ""   // before a rename
+  inside: String          // the path in the folder that is watched: "main.bx"
+  now: Info? = none       // none when it has gone
+  before: Info? = none    // what was known; none when it's new
+  along: Bool = false     // it came, went or moved with the folder it's in
+  private exact: String = ""
+  private old_exact: String = ""
+  private from: Int = 0 // where `inside` starts in `exact`
+
+  // "main.bx"
+  fn name(self) -> String {
+    self.path.slice(disk.name_at(self.path), self.path.len())
+  }
+
+  fn is_file(self) -> Bool {
+    self.what == disk.File
+  }
+
+  fn is_folder(self) -> Bool {
+    self.what == disk.Folder
+  }
+
+  // The path as the disk has it: what a name that isn't UTF-8 needs.
+  fn bytes(self) -> Bytes {
+    disk.raw(self.exact)
+  }
+
+  fn old_bytes(self) -> Bytes {
+    disk.raw(self.old_exact)
+  }
+
+  // "renamed: draft.txt -> invoice.txt"
+  fn text(self) -> String {
+    self.old_path == "" ? "{self.kind}: {self.path}" : "{self.kind}: {self.old_path} -> {self.path}"
+  }
+}
+
+// What couldn't be read or watched. The rest goes on.
+type Problem {
+  path: String
+  error: Error
+}
+
+// What happened together.
+type Batch {
+  changes: List[Change] = []
+
+  // The system had too much to say, and some of it was lost. Everything was looked at
+  // again, so `changes` is right about what is there now; what came and went in
+  // between isn't in it.
+  lost: Bool = false
+  problems: List[Problem] = []
+  began: time.Time // when the first of it was noticed
+
+  fn has(self, kind: Kind) -> Bool {
+    for c in self.changes {
+      if c.kind == kind {
+        return true
+      }
+    }
+    false
+  }
+
+  // Each path once, in order.
+  fn paths(self) -> List[String] {
+    var seen: Map[String, Bool] = {}
+    var out: List[String] = []
+    for c in self.changes {
+      if not seen.has(c.path) {
+        seen[c.path] = true
+        out.push(c.path)
+      }
+    }
+    out
+  }
+}
+
+// What is told.
+type Telling {
+  choice: Choice = Choice()
+  kinds: List[Kind] = [Made, Written, Renamed, Removed, Permissions, Found]
+  whole: Bool = false                       // a folder alone, without all that came along
+  test: (fn(Change) -> Bool)? = none
+
+  fn wants(self, c: Change) -> Bool {
+    if (self.whole and c.along) or not self.kinds.contains(c.kind) {
+      return false
+    }
+    match self.test {
+      some(f) -> f(c)
+      none -> true
+    }
+  }
+}
+
+fn change(kind: Kind, path: String, inside: Int, was: String, now: String, along: Bool) -> Change {
+  Change(
+    kind,
+    disk.shown(path),
+    disk.what_of(now == "" ? was : now),
+    inside: disk.shown(tree.inside_of(path, inside)),
+    now: known(now),
+    before: known(was),
+    along: along,
+    exact: path,
+    from: inside
+  )
+}
+
+private fn known(facts: String) -> Info? {
+  if facts.len() < disk.FACTS {
+    return none
+  }
+  disk.info_of(facts)
+}
+
+// What a name went to, or the other way round.
+private type Move {
+  gone: Item
+  path: String
+  facts: String
+  was: String
+  root: Int
+  inside: Int
+}
+
+fn told(made: List[Item], gone: List[Item], changed: List[Pair], how: Telling) -> List[Change] {
+  var by_identity: Map[String, List[Int]] = {}
+  for i in 0..gone.len() {
+    let id = disk.identity(gone[i].facts)
+    var all = by_identity[id] ?? []
+    all.push(i)
+    by_identity[id] = all
+  }
+  let made_folders = folders(made)
+  let gone_folders = folders(gone)
+  var moved: Map[Int, Bool] = {}
+  var moves: List[Move] = []
+  var out: List[Change] = []
+
+  // The one that went and is now here, or -1.
+  let source = fn(facts: String, taken: Map[Int, Bool]) -> Int {
+    for i in by_identity[disk.identity(facts)] ?? [] {
+      if not taken.has(i) and disk.same_thing(gone[i].facts, facts) {
+        return i
+      }
+    }
+    -1
+  }
+  for item in made {
+    let from = source(item.facts, moved)
+    if from < 0 {
+      out.push(change(Made, item.path, item.inside, "", item.facts, made_folders.has(disk.folder_of(item.path))))
+    } else {
+      moved[from] = true
+      moves.push(Move(gone[from], item.path, item.facts, "", item.root, item.inside))
+    }
+  }
+  for pair in changed {
+    let replaced = not disk.same_thing(pair.was, pair.now)
+    let from = replaced ? source(pair.now, moved) : -1
+    if from >= 0 {
+      moved[from] = true
+      moves.push(Move(gone[from], pair.path, pair.now, pair.was, pair.root, pair.inside))
+      continue
+    }
+    for kind in differing(pair) {
+      out.push(change(kind, pair.path, pair.inside, pair.was, pair.now, false))
+    }
+  }
+  var went_to: Map[String, String] = {}
+  for m in moves {
+    went_to[m.gone.path] = m.path
+  }
+  for m in moves {
+    let along = disk.join(went_to[disk.folder_of(m.gone.path)] ?? "", last_name(m.gone.path)) == m.path
+    for c in renamed(m, how.choice, along) {
+      out.push(c)
+    }
+  }
+  for i in 0..gone.len() {
+    if not moved.has(i) {
+      out.push(change(Removed, gone[i].path, gone[i].inside, gone[i].facts, "", gone_folders.has(disk.folder_of(gone[i].path))))
+    }
+  }
+  in_order(chosen(out, how))
+}
+
+private fn chosen(all: List[Change], how: Telling) -> List[Change] {
+  var out: List[Change] = []
+  for c in all {
+    // A rename was asked about already, for both names.
+    if (c.kind == Renamed or how.choice.tells(tree.inside_of(c.exact, c.from))) and how.wants(c) {
+      out.push(c)
+    }
+  }
+  out
+}
+
+// ================================================================ what changed
+
+fn differing(pair: Pair) -> List[Kind] {
+  let a = pair.was
+  let b = pair.now
+  let folder = disk.is_folder(b)
+  var out: List[Kind] = []
+  if not folder and (pair.written or a.slice(1, disk.MODE) != b.slice(1, disk.MODE)) {
+    out.push(Written)
+  }
+  if a.slice(disk.MODE, disk.TOUCHED) != b.slice(disk.MODE, disk.TOUCHED) {
+    out.push(Permissions)
+  }
+
+  // The date of a folder changes with each name in it.
+  if out.len() == 0 and not folder and a != b {
+    out.push(Attributes)
+  }
+  out
+}
+
+// A rename where only one of the names was asked about: to the other side, it came
+// or it went.
+private fn renamed(m: Move, choice: Choice, along: Bool) -> List[Change] {
+  let from = choice.tells(tree.inside_of(m.gone.path, m.gone.inside))
+  let to = choice.tells(tree.inside_of(m.path, m.inside))
+  var out: List[Change] = []
+  if from and to {
+    var c = change(Renamed, m.path, m.inside, m.gone.facts, m.facts, along)
+    c.old_path = disk.shown(m.gone.path)
+    c.old_exact = m.gone.path
+    out.push(c)
+
+    // It was written too, before or after.
+    if not disk.is_folder(m.facts) and m.gone.facts.slice(disk.SIZE, disk.MODE) != m.facts.slice(disk.SIZE, disk.MODE) {
+      out.push(change(Written, m.path, m.inside, m.gone.facts, m.facts, false))
+    }
+  } else if from {
+    out.push(change(Removed, m.gone.path, m.gone.inside, m.gone.facts, "", false))
+  } else if to {
+    out.push(change(m.was == "" ? Made : Written, m.path, m.inside, m.was, m.facts, false))
+  }
+  out
+}
+
+private fn last_name(path: String) -> String {
+  path.slice(disk.name_at(path), path.len())
+}
+
+// The folders among them. What is in one of these came or went along with it.
+private fn folders(items: List[Item]) -> Map[String, Bool] {
+  var out: Map[String, Bool] = {}
+  for item in items {
+    if disk.is_folder(item.facts) {
+      out[item.path] = true
+    }
+  }
+  out
+}
+
+// ================================================================ in order
+
+// Folders before what is in them, and what went at the end, from the inside out. Only
+// a name that was taken again goes first.
+private fn in_order(all: List[Change]) -> List[Change] {
+  var there: Map[String, Bool] = {}
+  for c in all {
+    if c.kind != Removed {
+      there[c.exact] = true
+    }
+  }
+  var first: List[Change] = []
+  var middle: List[Change] = []
+  var last: List[Change] = []
+  for c in all {
+    if c.kind != Removed {
+      middle.push(c)
+    } else if there.has(c.exact) {
+      first.push(c)
+    } else {
+      last.push(c)
+    }
+  }
+  first.sort_by(fn(c) => c.exact)
+  first.reverse()
+  middle.sort_by(fn(c) => c.exact)
+  last.sort_by(fn(c) => c.exact)
+  last.reverse()
+  for c in middle {
+    first.push(c)
+  }
+  for c in last {
+    first.push(c)
+  }
+  first
+}

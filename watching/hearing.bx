@@ -1,0 +1,255 @@
+/*
+  hearing: from what the system says to the names to look at. A part of `Engine`
+  (watching/running.bx).
+*/
+
+import places.disk
+import places.system.{Hint}
+import seeing.listing
+import seeing.looking.{Dirty}
+import seeing.telling.{Kind}
+import seeing.tree
+import time
+import watching.running.{Engine}
+import watching.settings
+
+// With more names than this to look at in one folder, all of it is read.
+let ONE_BY_ONE = 64
+
+// So many names that were only opened or closed fit in a batch, and so many are
+// remembered that came and went.
+let MOST_ACCESS = 100_000
+
+extend Engine {
+  // ------------------------------------------------------------ what the system says
+
+  private var fn listen(self) {
+    let said = system.hints(self.tree.key)
+    if said.closed {
+      self.begin_again()
+    }
+    if said.lost {
+      self.lose()
+    }
+    if self.how.quiet_ms == 0 {
+      self.one_by_one(said.hints)
+    } else {
+      for hint in said.hints {
+        self.mark(hint)
+      }
+    }
+  }
+
+  // Some of it was lost: everything has to be looked at.
+  private var fn lose(self) {
+    self.lost = true
+    self.mark_all()
+    self.touch()
+  }
+
+  private var fn mark_all(self) {
+    self.dirty = {}
+    for at in self.tree.folders.keys() {
+      self.dirty[at] = Dirty(true)
+    }
+    for i in 0..self.tree.roots.len() {
+      self.dirty_roots[i] = true
+    }
+    for i in 0..self.singles.all.len() {
+      self.dirty_files[i] = self.dirty_files[i] ?? false
+    }
+  }
+
+  // The helper that ran the C has ended, and the watch in it (`"c": "isolated"`).
+  private var fn begin_again(self) {
+    let opened = system.open(settings.wants(self.how.kinds_told), self.how.room)
+    self.number.set(opened.key)
+    self.tree.begin_again(opened.key)
+    self.singles.begin_again(opened.key)
+    self.lose()
+  }
+
+  private var fn touch(self) {
+    self.latest = time.now_ms()
+    if self.since < 0 {
+      self.since = self.latest
+      self.began = time.now()
+    }
+  }
+
+  private var fn mark(self, hint: Hint) {
+    if hint.what & system.ACCESS != 0 {
+      self.note_access(hint)
+    }
+    if hint.what & system.CHANGES == 0 {
+      return
+    }
+    for i in self.singles.sources[hint.source] ?? [] {
+      if self.singles.is_about(i, hint.source, hint.path) {
+        self.dirty_files[i] = (self.dirty_files[i] ?? false) or hint.what & system.WRITTEN != 0
+        self.touch()
+      }
+    }
+    for at in self.tree.sources[hint.source] ?? [] {
+      self.mark_in(at, hint)
+    }
+  }
+
+  private var fn mark_in(self, at: String, hint: Hint) {
+    let spot = self.tree.spot(at, hint.path)
+    let f = match self.tree.folders[spot.at] {
+      some(folder) -> folder
+      none -> return
+    }
+    if hint.what & system.LOST != 0 {
+      self.lose()
+      return
+    }
+    if spot.name == "" {
+      if f.path == self.tree.roots[f.root].path {
+        self.dirty_roots[f.root] = true
+        self.touch()
+      }
+      return
+    }
+    let folder = hint.what & system.IS_FOLDER != 0 or not hint.path.ends_with(spot.name)
+    if self.tree.leaves_out(f, spot.name, folder) {
+      return
+    }
+    self.touch()
+    var d = self.dirty[spot.at] ?? Dirty()
+    if d.all {
+      return
+    }
+    d.names[spot.name] = (d.names[spot.name] ?? 0) | hint.what
+    self.dirty[spot.at] = d.names.len() > ONE_BY_ONE ? Dirty(true) : d
+  }
+
+  // ------------------------------------------------------------ opened and closed
+
+  private var fn note_access(self, hint: Hint) {
+    let stub = hint.what & system.IS_FOLDER != 0 ? "d" : "f"
+    for at in self.tree.sources[hint.source] ?? [] {
+      let spot = self.tree.spot(at, hint.path)
+      match self.tree.folders[spot.at] {
+        some(f) -> if spot.name != "" and not self.tree.leaves_out(f, spot.name, stub == "d") {
+          let facts = listing.facts_of(f.list, spot.name)
+          self.tell_access(hint.what, disk.join(f.path, spot.name), f.inside, facts == "" ? stub : facts)
+        }
+        none -> {}
+      }
+    }
+    for i in self.singles.sources[hint.source] ?? [] {
+      let one = self.singles.all[i]
+      if self.singles.is_about(i, hint.source, hint.path) and hint.path != "" and one.facts != "" {
+        self.tell_access(hint.what, one.path, disk.name_at(one.path), one.facts)
+      }
+    }
+  }
+
+  private var fn tell_access(self, what: Int, path: String, inside: Int, facts: String) {
+    let all: Map[Int, Kind] = {
+      system.OPENED: "opened",
+      system.READ: "read",
+      system.CLOSED: "closed",
+      system.CLOSED_UNWRITTEN: "closed-unwritten"
+    }
+    for flag in all.keys() {
+      if what & flag == 0 {
+        continue
+      }
+      let key = "{flag}:{path}"
+      if self.how.quiet_ms > 0 and self.accessed.has(key) {
+        continue
+      }
+      if self.access.len() >= MOST_ACCESS {
+        self.lost = true
+        return
+      }
+      self.accessed[key] = true
+      self.touch()
+      let c = telling.change(all[flag] ?? "read", path, inside, facts, facts, false)
+      if self.telling.choice.tells(tree.inside_of(path, inside)) and self.telling.wants(c) {
+        self.access.push(c)
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ one by one
+
+  // Each hint is looked at by itself, so changes come in their order. Only the two
+  // halves of a rename are put together.
+  private var fn one_by_one(self, first: List[Hint]) {
+    if self.lost {
+      return
+    }
+    var hints = first
+    var i = 0
+    var asked = false
+    while i < hints.len() {
+      let hint = hints[i]
+      i++
+      self.mark(hint)
+      self.look()
+      let found = self.tree.made.len() + self.tree.changed.len() + self.singles.made.len() + self.singles.changed.len()
+      let half = hint.what & (system.MOVED_FROM | system.TOUCHED) != 0 and self.tree.gone.len() > 0 and found == 0
+      if half and i == hints.len() and not asked {
+        // The other half may be on its way.
+        asked = true
+        time.sleep(1)
+        hints.append(system.hints(self.tree.key).hints)
+      }
+      if half and i < hints.len() and hints[i].what & (system.MOVED_TO | system.TOUCHED) != 0 {
+        self.mark(hints[i])
+        self.look()
+        i++
+      }
+      let changes = telling.told(self.made(), self.gone(), self.changed(), self.telling)
+      if self.tree.made.len() + self.tree.gone.len() + self.tree.changed.len() == 0 {
+        self.tell_ghost(hint)
+      }
+      for c in changes {
+        if hint.what & system.TOUCHED != 0 and self.went.len() < MOST_ACCESS {
+          self.went[c.path] = c.kind == telling.Removed
+        }
+      }
+      self.note(changes)
+    }
+    self.finish()
+  }
+
+  // A name that came, or came and went, before anybody could look at it. The system
+  // said so, and that is all that is known.
+  private var fn tell_ghost(self, hint: Hint) {
+    let stub = hint.what & system.IS_FOLDER != 0 ? "d" : "f"
+    for at in self.tree.sources[hint.source] ?? [] {
+      let spot = self.tree.spot(at, hint.path)
+      let f = match self.tree.folders[spot.at] {
+        some(folder) -> folder
+        none -> continue
+      }
+      let path = disk.join(f.path, spot.name)
+      if spot.name == "" or listing.facts_of(f.list, spot.name) != "" or self.tree.leaves_out(f, spot.name, stub == "d") {
+        continue
+      }
+      if hint.what & (system.MADE | system.MOVED_TO) != 0 and not self.ghosts.has(path) and not (self.went[path] ?? false) {
+        self.ghosts[path] = true
+        self.tell_ghost_as("made", path, f.inside, "", stub)
+      }
+      if hint.what & system.WRITTEN != 0 and self.ghosts.has(path) {
+        self.tell_ghost_as("written", path, f.inside, stub, stub)
+      }
+      if hint.what & (system.GONE | system.MOVED_FROM) != 0 and self.ghosts.has(path) {
+        self.ghosts.remove(path)
+        self.tell_ghost_as("removed", path, f.inside, stub, "")
+      }
+    }
+  }
+
+  private var fn tell_ghost_as(self, kind: Kind, path: String, inside: Int, was: String, now: String) {
+    let c = telling.change(kind, path, inside, was, now, false)
+    if self.telling.choice.tells(tree.inside_of(path, inside)) and self.telling.wants(c) {
+      self.told.push(c)
+    }
+  }
+}

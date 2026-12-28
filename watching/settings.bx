@@ -1,0 +1,267 @@
+/*
+  settings: what to watch and how, before it starts. Each function gives a new
+  Watching, so one can be kept and used many times. Nothing happens until `start`.
+*/
+
+import places.system
+import seeing.telling.{Batch, Change, Kind}
+import watching.watch.{Watch}
+
+enum Reach {
+  Whole = "tree"  // a folder with all that is in its folders
+  Flat = "folder" // what is right in a folder
+  One = "file"
+}
+
+type Place {
+  path: String
+  reach: Reach
+}
+
+// Who says that something changed.
+enum By {
+  Automatic = "automatic" // the system, and comparing where the system can't tell
+  System = "system"       // the system alone
+  Polling = "polling"     // looking at everything from time to time, and comparing
+}
+
+type Watching {
+  places: List[Place] = []
+  only_patterns: List[String] = []
+  ignore_patterns: List[String] = []
+  with_gitignore: Bool = false
+  largest_ignore: Int = 1_048_576
+  links: Bool = false
+  kinds_told: List[Kind] = ["made", "written", "renamed", "removed", "permissions"]
+  whole: Bool = false
+  from_start: Bool = false
+  may_be_missing: Bool = false
+  test: (fn(Change) -> Bool)? = none
+  quiet_ms: Int = 50
+  most_ms: Int = 1_000
+  tick_ms: Int = 20
+  who: By = Automatic
+  every_ms: Int = 1_000
+  compares_contents: Bool = false
+  most_names: Int = 2_000_000
+  batches_kept: Int = 16
+  room: Int = 16_777_216
+
+  // ------------------------------------------------------------ what
+
+  private fn and(self, path: String, reach: Reach) -> Watching {
+    var w = self
+    w.places.push(Place(path, reach))
+    w
+  }
+
+  // Also this folder, with all that is in its folders.
+  fn tree(self, path: String) -> Watching {
+    self.and(path, Whole)
+  }
+
+  // Also what is right in this folder.
+  fn folder(self, path: String) -> Watching {
+    self.and(path, Flat)
+  }
+
+  // Also this file. It doesn't have to be there yet; its folder does.
+  fn file(self, path: String) -> Watching {
+    self.and(path, One)
+  }
+
+  // ------------------------------------------------------------ which changes
+
+  // Only paths that match one of these: "*.bx" is a name in any folder,
+  // "src/**/*.bx" a path in the folder that is watched.
+  fn only(self, patterns: List[String]) -> Watching {
+    var w = self
+    w.only_patterns.append(patterns)
+    w
+  }
+
+  // Never these. A folder is left out with all that is in it, and isn't even read.
+  fn ignore(self, patterns: List[String]) -> Watching {
+    var w = self
+    w.ignore_patterns.append(patterns)
+    w
+  }
+
+  // Leaves out what git ignores, and `.git`.
+  fn gitignore(self) -> Watching {
+    var w = self
+    w.with_gitignore = true
+    w
+  }
+
+  // A larger .gitignore isn't read. In bytes.
+  fn largest_gitignore(self, bytes: Int) -> Watching {
+    var w = self
+    w.largest_ignore = bytes
+    w
+  }
+
+  // Goes into the folders that links lead to, but never in circles.
+  fn follow_links(self) -> Watching {
+    var w = self
+    w.links = true
+    w
+  }
+
+  // Only these kinds of changes: ["made", "removed"].
+  fn kinds(self, kinds: List[Kind]) -> Watching {
+    var w = self
+    w.kinds_told = kinds
+    w
+  }
+
+  // These as well: ["closed"].
+  fn also(self, kinds: List[Kind]) -> Watching {
+    var w = self
+    w.kinds_told.append(kinds)
+    w
+  }
+
+  // Your own question about each change.
+  fn filter(self, test: fn(Change) -> Bool) -> Watching {
+    var w = self
+    w.test = test
+    w
+  }
+
+  // Of a folder that came, went or moved: the folder alone, and not all in it.
+  fn folders_whole(self) -> Watching {
+    var w = self
+    w.whole = true
+    w
+  }
+
+  // First tells what is there already, as "found".
+  fn existing(self) -> Watching {
+    var w = self
+    w.from_start = true
+    w
+  }
+
+  // Doesn't fail when a folder isn't there: it's told when it comes.
+  fn missing(self) -> Watching {
+    var w = self
+    w.may_be_missing = true
+    w
+  }
+
+  // ------------------------------------------------------------ when
+
+  // Changes are told together, once nothing has changed for so long. 0: each by
+  // itself, as the system says it.
+  fn quiet(self, ms: Int) -> Watching {
+    var w = self
+    w.quiet_ms = ms
+    w
+  }
+
+  // But never later than so long after the first of them.
+  fn at_latest(self, ms: Int) -> Watching {
+    var w = self
+    w.most_ms = ms
+    w
+  }
+
+  // How often the system is asked.
+  fn tick(self, ms: Int) -> Watching {
+    var w = self
+    w.tick_ms = ms
+    w
+  }
+
+  // ------------------------------------------------------------ how
+
+  fn by(self, who: By) -> Watching {
+    var w = self
+    w.who = who
+    w
+  }
+
+  // How often to compare, where the system doesn't tell. 0: only when you call
+  // `look()`.
+  fn every(self, ms: Int) -> Watching {
+    var w = self
+    w.every_ms = ms
+    w
+  }
+
+  // A file is written when its bytes are other ones, whatever its dates say. Reads
+  // every file.
+  fn contents(self) -> Watching {
+    var w = self
+    w.compares_contents = true
+    w
+  }
+
+  // More names than this are refused.
+  fn most(self, names: Int) -> Watching {
+    var w = self
+    w.most_names = names
+    w
+  }
+
+  // So many batches wait for a slow reader. After that, changes are joined until
+  // there is room.
+  fn buffer(self, batches: Int) -> Watching {
+    var w = self
+    w.batches_kept = batches
+    w
+  }
+
+  // The bytes that may wait between the system and this package, on a Mac.
+  fn queue(self, bytes: Int) -> Watching {
+    var w = self
+    w.room = bytes
+    w
+  }
+
+  // ------------------------------------------------------------ start
+
+  // From here on nothing is missed. Fails with NotFound when a folder isn't there.
+  fn start(self) -> Watch! {
+    for number in [self.most_ms, self.tick_ms, self.most_names, self.batches_kept, self.room, self.largest_ignore] {
+      if number < 1 {
+        return Invalid("the numbers of a watch have to be 1 or more, and one of them is {number}")
+      }
+    }
+    if self.quiet_ms < 0 or self.every_ms < 0 {
+      return Invalid("quiet() and every() take 0 or more milliseconds")
+    }
+    if self.places.len() == 0 {
+      return Invalid("there is nothing to watch: name a folder or a file")
+    }
+    watch.start(self)
+  }
+
+  // Starts, and calls your function with each batch, until it fails or the watch
+  // ends.
+  fn run(self, tell: fn(Batch) -> !) -> ! {
+    let w = self.start()
+    for batch in w.batches {
+      tell(batch) catch e {
+        w.close()
+        return e
+      }
+    }
+  }
+}
+
+// The access to files that the system is asked to tell: the numbers of c/system.c.
+fn wants(kinds: List[Kind]) -> Int {
+  var out = 0
+  for k in kinds {
+    out = out | match k {
+      Opened -> system.OPENED
+      Read -> system.READ
+      Closed -> system.CLOSED
+      ClosedUnwritten -> system.CLOSED_UNWRITTEN
+      _ -> 0
+    }
+  }
+  out
+}

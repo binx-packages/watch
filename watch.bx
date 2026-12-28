@@ -1,0 +1,24 @@
+/*
+  watch: know when files change, for BinX.
+*/
+
+export places.disk.{Info, What}
+export seeing.telling.{Batch, Change, Kind, Problem}
+export watching.running.{Watched}
+export watching.settings.{By, Reach, Watching}
+export watching.watch.{Watch}
+
+// A folder and all that is in its folders.
+fn tree(path: String) -> Watching {
+  Watching().tree(path)
+}
+
+// What is right in a folder.
+fn folder(path: String) -> Watching {
+  Watching().folder(path)
+}
+
+// One file. It doesn't have to be there yet; its folder does.
+fn file(path: String) -> Watching {
+  Watching().file(path)
+}

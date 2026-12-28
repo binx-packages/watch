@@ -1,0 +1,386 @@
+/*
+  tree: what is known of the folders that are watched, and what is different when
+  they are looked at again.
+
+  A folder is known by its place: the number of the root it's under, and its path.
+  Of each it keeps what it held (seeing/listing.bx) and where the system tells about
+  it. Everything that is found goes to `made`, `gone` and `changed`, and
+  seeing/telling.bx makes changes for people out of those.
+
+  Nothing is missed in a new folder, because it's listened to first and read after:
+  what happens in between comes as a hint, and is then looked at once more.
+*/
+
+import glob.{Level}
+import places.disk
+import places.system
+import seeing.choice.{Above, Choice}
+import seeing.listing
+import seeing.looking
+import time
+
+// A folder that was asked for.
+type Root {
+  path: String
+  deep: Bool          // with all that is in its folders
+  facts: String = ""  // "" while it isn't there
+  above: Above = Above()
+  gone_for_good: Bool = false // nobody watches it any more
+}
+
+type Folder {
+  root: Int
+  path: String
+  inside: Int         // where the path inside the root starts
+  facts: String       // its own, for the number on the disk
+  source: Int         // above 0: hints come from there; 0: from one above; -1: it's compared
+  list: String = ""
+  base: List[Level] = []   // the rules of .gitignore that come from above
+  levels: List[Level] = [] // and with its own
+  looked_ns: Int = 0
+}
+
+// Something that was found.
+type Item {
+  root: Int
+  path: String
+  inside: Int
+  facts: String
+}
+
+// The same name, twice.
+type Pair {
+  root: Int
+  path: String
+  inside: Int
+  was: String
+  now: String
+  written: Bool = false // the system says so, though it looks the same
+}
+
+type Spot {
+  at: String   // a folder's place
+  name: String // in it; "" is the folder itself
+}
+
+type Trouble {
+  path: String
+  error: Error
+}
+
+type Settings {
+  choice: Choice = Choice()
+  follow: Bool = false    // go into the folders that links lead to
+  compare: Int = 0        // 0: where the system can't tell; 1: always; -1: never
+  contents: Bool = false  // what is in a file counts, and not its dates
+  most: Int = 2_000_000   // names
+}
+
+type Tree {
+  key: Int
+  set: Settings
+  roots: List[Root] = []
+  folders: Map[String, Folder] = {}
+  sources: Map[Int, List[String]] = {}
+  names: Int = 0
+  sums: Map[String, Int] = {}
+
+  // Found, and not told yet.
+  made: List[Item] = []
+  gone: List[Item] = []
+  changed: List[Pair] = []
+  troubles: List[Trouble] = []
+
+  // A letter, when a folder couldn't be listened to: at the start that is a failure.
+  refused: Int = 0
+  private listened: Int = 0 // what `listen` found
+  unused: List[Int] = []     // sources that no folder has now
+  compared: Map[String, Bool] = {} // folders without a source
+
+  // ------------------------------------------------------------ roots
+
+  // The number for a new root: that of one that nobody watches any more, if any.
+  fn free_number(self) -> Int {
+    for i in 0..self.roots.len() {
+      if self.roots[i].gone_for_good {
+        return i
+      }
+    }
+    self.roots.len()
+  }
+
+  // A new root under this number, with everything in it. What went wrong is in
+  // `troubles`.
+  var fn add(self, i: Int, path: String, deep: Bool) {
+    if i == self.roots.len() {
+      self.roots.push(Root(path, deep))
+    } else {
+      self.roots[i] = Root(path, deep)
+    }
+    self.come(i)
+  }
+
+  // Looks at the folder itself: it may have gone, come back, or be another one.
+  var fn check(self, i: Int) {
+    let root = self.roots[i]
+    if root.gone_for_good {
+      return
+    }
+    let facts = disk.look(root.path, true).facts
+    let there = facts != "" and disk.is_folder(facts)
+    if root.facts == "" {
+      if there {
+        self.come(i)
+      }
+      return
+    }
+    if not there {
+      self.gone.push(Item(i, root.path, 0, root.facts))
+      self.leave(place(i, root.path))
+      self.roots[i].facts = ""
+    } else if not disk.same_thing(root.facts, facts) {
+      self.again(place(i, root.path), facts)
+      self.roots[i].facts = facts
+    } else if root.facts != facts {
+      self.changed.push(Pair(i, root.path, 0, root.facts, facts))
+      self.roots[i].facts = facts
+    }
+  }
+
+  private var fn come(self, i: Int) {
+    let root = self.roots[i]
+    let looked = disk.look(root.path, true)
+    if looked.facts == "" or not disk.is_folder(looked.facts) {
+      return
+    }
+    self.roots[i].facts = looked.facts
+    if self.set.choice.gitignore {
+      self.roots[i].above = choice.above(disk.real(root.path), self.set.choice.largest)
+    }
+    self.made.push(Item(i, root.path, 0, looked.facts))
+    self.enter(Folder(
+      i,
+      root.path,
+      disk.join(root.path, "x").len() - 1,
+      looked.facts,
+      0,
+      base: self.roots[i].above.levels
+    ))
+  }
+
+  // Stops watching a root, and says nothing about it.
+  var fn remove(self, i: Int) {
+    let gone = self.gone
+    if self.roots[i].facts != "" {
+      self.leave(place(i, self.roots[i].path))
+    }
+    self.gone = gone
+    self.roots[i] = Root(self.roots[i].path, false, gone_for_good: true)
+  }
+
+  // ------------------------------------------------------------ into folders
+
+  // Listens to a folder, reads it, and all that is in it if the root is deep.
+  var fn enter(self, first: Folder) {
+    var waiting = [first]
+    while waiting.len() > 0 {
+      var f = waiting[waiting.len() - 1]
+      let _ = waiting.pop()
+      let top = f.path == first.path
+      let deep = self.roots[f.root].deep
+      self.listen(f, top, deep)
+      f.source = self.listened
+      f.looked_ns = time.now().ns
+      let looked = disk.list(f.path, self.set.follow)
+      if looked.trouble.letter != 0 and not looked.trouble.is_gone() {
+        self.troubles.push(Trouble(f.path, looked.trouble.failure("read the folder", f.path)))
+      }
+      f.levels = self.own_rules(f, looked.facts)
+      f.list = self.chosen(f, looked.facts)
+      let at = place(f.root, f.path)
+      self.folders[at] = f
+      if f.source < 0 {
+        self.compared[at] = true
+      }
+      for row in listing.rows(f.list) {
+        self.names++
+        let path = disk.join(f.path, row.name)
+        self.made.push(Item(f.root, path, f.inside, row.facts))
+        if self.set.contents and disk.what_of(row.facts) == disk.File {
+          self.sums[place(f.root, path)] = disk.sum(path, disk.info_of(row.facts).size)
+        }
+        if deep and disk.is_folder(row.facts) and not self.is_above(f, row.facts) {
+          waiting.push(Folder(f.root, path, f.inside, row.facts, 0, base: f.levels))
+        }
+      }
+      if self.is_full() {
+        return
+      }
+    }
+  }
+
+  // The number of the source. A folder of another computer, or one that the system
+  // refuses, is compared from time to time: -1.
+  private var fn listen(self, f: Folder, top: Bool, deep: Bool) {
+    self.listened = -1
+    if self.set.compare > 0 or (self.set.compare == 0 and not disk.is_told(f.path)) {
+      return
+    }
+    let first = top and f.path == self.roots[f.root].path
+    let id = system.listen(self.key, f.path, first or f.facts.byte(1) == 121, not deep)
+    if id < 0 {
+      // What can't be read or has gone is said by who reads it, a moment later.
+      if not [110, 112, 105].contains(-id) {
+        self.refused = -id
+        self.troubles.push(Trouble(f.path, system.failure(f.path, -id)))
+      }
+      return
+    }
+    self.listened = id
+    if id > 0 {
+      let at = place(f.root, f.path)
+      var users = self.sources[id] ?? []
+      if not users.contains(at) {
+        users.push(at)
+      }
+      self.sources[id] = users
+    }
+  }
+
+  // The folder that a hint is about, and the name in it. A Mac tells about a whole
+  // tree from its top, so the path may go down several folders. When one of them
+  // isn't known, that is the name to look at.
+  fn spot(self, at: String, path: String) -> Spot {
+    var out = Spot(at, "")
+    for part in path.split("/") {
+      if out.name != "" {
+        let below = match self.folders[out.at] {
+          some(f) -> place(f.root, disk.join(f.path, out.name))
+          none -> return out
+        }
+        if not self.folders.has(below) {
+          return out
+        }
+        out.at = below
+      }
+      out.name = part
+    }
+    out
+  }
+
+  fn is_full(self) -> Bool {
+    self.names > self.set.most
+  }
+
+  // Its own .gitignore comes after the rules from above.
+  private fn own_rules(self, f: Folder, list: String) -> List[Level] {
+    let set = self.set.choice
+    if not set.gitignore or listing.facts_of(list, ".gitignore") == "" {
+      return f.base
+    }
+    let above = self.roots[f.root].above
+    let lead = above.lead + inside_of(f.path, f.inside)
+    let from = lead == "" or lead.ends_with("/") ? lead.len() : lead.len() + 1
+    var out = f.base
+    match choice.level(disk.join(f.path, ".gitignore"), from, above.any_case, set.largest) {
+      some(l) -> out.push(l)
+      none -> {}
+    }
+    out
+  }
+
+  // Without the names that are left out.
+  fn chosen(self, f: Folder, list: String) -> String {
+    if self.set.choice.takes_all() {
+      return list
+    }
+    var out: List[listing.Row] = []
+    for row in listing.rows(list) {
+      if not self.leaves_out(f, row.name, disk.is_folder(row.facts)) {
+        out.push(row)
+      }
+    }
+    listing.from_rows(out)
+  }
+
+  fn leaves_out(self, f: Folder, name: String, folder: Bool) -> Bool {
+    let inside = inside_of(disk.join(f.path, name), f.inside)
+    self.set.choice.leaves_out(inside, folder, f.levels, self.roots[f.root].above.lead)
+  }
+
+  // Whether a link leads to a folder that it's in: it would never end.
+  fn is_above(self, f: Folder, facts: String) -> Bool {
+    if facts.byte(1) != 121 {
+      return false
+    }
+    let looked_for = disk.identity(facts)
+    var here = f
+    while disk.identity(here.facts) != looked_for {
+      if here.path == self.roots[f.root].path {
+        return false
+      }
+      here = self.folders[place(f.root, disk.folder_of(here.path))] ?? panic("watch: a folder without the one above it")
+    }
+    true
+  }
+
+  // ------------------------------------------------------------ out of folders
+
+  // Forgets a folder and all that is in it: what it held goes to `gone`.
+  var fn leave(self, at: String) {
+    var waiting = [at]
+    while waiting.len() > 0 {
+      let one = waiting[waiting.len() - 1]
+      let _ = waiting.pop()
+      match self.folders[one] {
+        some(f) -> {
+          for row in listing.rows(f.list) {
+            let path = disk.join(f.path, row.name)
+            self.gone.push(Item(f.root, path, f.inside, row.facts))
+            self.names--
+            self.sums.remove(place(f.root, path))
+            if disk.is_folder(row.facts) {
+              waiting.push(place(f.root, path))
+            }
+          }
+          self.unlisten(f.source, one)
+          self.folders.remove(one)
+          self.compared.remove(one)
+        }
+        none -> {}
+      }
+    }
+  }
+
+  private var fn unlisten(self, source: Int, at: String) {
+    if source <= 0 {
+      return
+    }
+    var left: List[String] = []
+    for user in self.sources[source] ?? [] {
+      if user != at {
+        left.push(user)
+      }
+    }
+
+    // The system isn't told yet: a folder with another name is left and entered
+    // again, and it's the same source.
+    if left.len() == 0 {
+      self.sources.remove(source)
+      self.unused.push(source)
+    } else {
+      self.sources[source] = left
+    }
+  }
+
+}
+
+// Where a folder is kept.
+fn place(root: Int, path: String) -> String {
+  "{root}:{path}"
+}
+
+// The path inside the root: "" for the root itself.
+fn inside_of(path: String, inside: Int) -> String {
+  inside >= path.len() ? "" : path.slice(inside, path.len())
+}

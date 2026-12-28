@@ -1,0 +1,148 @@
+/*
+  choice: which names count. `ignore` and .gitignore are asked while looking, so an
+  ignored folder is never read or listened to. `only` is asked when it's told, and
+  about folders before: one where no pattern can match is left out too.
+*/
+
+import glob.{Level, Patterns}
+import places.disk
+
+// ================================================================ patterns
+
+type Choice {
+  only: Patterns? = none
+  ignored: Patterns? = none
+  gitignore: Bool = false
+  largest: Int = 1_048_576 // bytes of a file with rules
+
+  // Whether a name isn't looked at. `inside`: the path in the folder that is
+  // watched.
+  fn leaves_out(self, inside: String, folder: Bool, levels: List[Level], lead: String) -> Bool {
+    match self.ignored {
+      some(p) -> if p.matches(inside) {
+        return true
+      }
+      none -> {}
+    }
+    match self.only {
+      some(p) -> if folder and not p.could_be_in(inside) and not p.matches(inside) {
+        return true
+      }
+      none -> {}
+    }
+    if not self.gitignore {
+      return false
+    }
+    let name = inside.slice(disk.name_at(inside), inside.len())
+    name == ".git" or glob.decide(levels, disk.raw(lead + inside), folder) == glob.Ignored
+  }
+
+  // Whether changes at this path are told.
+  fn tells(self, inside: String) -> Bool {
+    match self.only {
+      some(p) -> p.matches(inside)
+      none -> true
+    }
+  }
+
+  // Whether every name counts, and nothing has to be asked.
+  fn takes_all(self) -> Bool {
+    if self.gitignore {
+      return false
+    }
+    match self.ignored {
+      some(_) -> return false
+      none -> {}
+    }
+    match self.only {
+      some(_) -> false
+      none -> true
+    }
+  }
+}
+
+// As in .gitignore: a pattern without a `/` is a name, however deep. With one, it's
+// the path from the folder that is watched.
+private fn placed(pattern: String) -> String {
+  let whole = pattern.ends_with("/") ? pattern.slice(0, pattern.len() - 1) : pattern
+  if whole.starts_with("/") {
+    whole.slice(1, whole.len())
+  } else {
+    whole.contains("/") ? whole : "**/{whole}"
+  }
+}
+
+fn patterns(texts: List[String]) -> Patterns?! {
+  if texts.len() == 0 {
+    return none
+  }
+  var out: List[String] = []
+  for t in texts {
+    if t == "" {
+      return Invalid("a pattern can't be empty")
+    }
+    out.push(placed(t))
+  }
+  let all = glob.patterns(out)
+  all
+}
+
+// ================================================================ .gitignore
+
+// The rules that count in a folder before its own .gitignore.
+type Above {
+  levels: List[Level] = [] // the weakest first
+  lead: String = ""        // from the top of the repository to the folder, with a `/`
+  any_case: Bool = false
+}
+
+// The rules in a file; none when there is no such file, or one that is too large.
+fn level(file: String, from: Int, any_case: Bool, largest: Int) -> Level? {
+  let looked = disk.look(file, false)
+  if looked.facts == "" or disk.what_of(looked.facts) != disk.File {
+    return none
+  }
+  let size = disk.info_of(looked.facts).size
+  match size > largest ? none : disk.small(file, size) {
+    some(text) -> Level(disk.raw(file), from, glob.rules_with(text, glob.Reading(any_case)))
+    none -> none
+  }
+}
+
+// What git's settings say about capitals: core.ignorecase.
+private fn any_case(top: String) -> Bool {
+  let file = disk.join(top, ".git/config")
+  let text = (disk.small(file, 65_536) ?? "".to_bytes()).to_string() ?? ""
+  text.lower().replace(" ", "").contains("ignorecase=true")
+}
+
+// Looks for the repository that a folder is in: `real` is its path without links.
+fn above(real: String, largest: Int) -> Above {
+  var top = real
+  while disk.look(disk.join(top, ".git"), false).facts == "" {
+    if top == "/" {
+      return Above()
+    }
+    top = disk.folder_of(top)
+  }
+  let ignores_case = any_case(top)
+  let start = top == "/" ? 1 : top.len() + 1
+  let lead = real.len() > top.len() ? "{real.slice(start, real.len())}/" : ""
+  var out = Above([], lead, ignores_case)
+  match level(disk.join(top, ".git/info/exclude"), 0, ignores_case, largest) {
+    some(l) -> out.levels.push(l)
+    none -> {}
+  }
+
+  // Those of the folders on the way, without the folder's own.
+  for i in 0..lead.len() {
+    if i == 0 or lead.byte(i - 1) == 47 {
+      let file = disk.join(disk.join(top, lead.slice(0, i)), ".gitignore")
+      match level(file, i, ignores_case, largest) {
+        some(l) -> out.levels.push(l)
+        none -> {}
+      }
+    }
+  }
+  out
+}

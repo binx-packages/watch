@@ -1,0 +1,218 @@
+/*
+  single: files that are watched one by one.
+
+  The folder is listened to and not the file, because an editor saves by putting
+  another file in its place. When a link is on the way (Kubernetes gives settings so:
+  app.json -> ..data/app.json -> ..2026_12_28/app.json), the folder of each link
+  counts too, since the file changes when any of them leads elsewhere.
+*/
+
+import places.disk
+import places.system
+import seeing.tree.{Item, Pair, Trouble}
+
+// A name on the way to the file.
+type Step {
+  folder: String
+  name: String
+}
+
+type Single {
+  path: String
+  facts: String = ""
+  sum: Int = 0
+  steps: List[Step] = []
+  sources: List[Int] = [] // one for each step
+  removed: Bool = false
+}
+
+type Singles {
+  key: Int
+  compare: Int = 0       // as in the settings of a tree
+  contents: Bool = false
+  all: List[Single] = []
+  sources: Map[Int, List[Int]] = {} // which files a source is about
+  unused: List[Int] = []
+  made: List[Item] = []
+  gone: List[Item] = []
+  changed: List[Pair] = []
+  refused: Int = 0
+  troubles: List[Trouble] = []
+
+  // The number for a new file: that of one that nobody watches any more, if any.
+  fn free_number(self) -> Int {
+    for i in 0..self.all.len() {
+      if self.all[i].removed {
+        return i
+      }
+    }
+    self.all.len()
+  }
+
+  var fn add(self, i: Int, path: String) {
+    if i == self.all.len() {
+      self.all.push(Single(path))
+    } else {
+      self.all[i] = Single(path)
+    }
+    self.listen(i)
+    self.all[i].facts = file_at(path)
+    self.all[i].sum = self.sum_of(self.all[i])
+  }
+
+  var fn remove(self, i: Int) {
+    self.unlisten(i)
+    self.all[i] = Single(self.all[i].path, removed: true)
+  }
+
+  // Under another watch, because the first one is gone.
+  var fn begin_again(self, key: Int) {
+    self.key = key
+    self.sources = {}
+    self.unused = []
+    for i in 0..self.all.len() {
+      if not self.all[i].removed {
+        self.listen(i)
+      }
+    }
+  }
+
+  // Whether a hint is about this file.
+  fn is_about(self, i: Int, source: Int, name: String) -> Bool {
+    let one = self.all[i]
+    for n in 0..one.steps.len() {
+      if one.sources[n] == source and (name == "" or one.steps[n].name == name) {
+        return true
+      }
+    }
+    false
+  }
+
+  // `written`: the system says so.
+  var fn look_at(self, i: Int, written: Bool) {
+    let one = self.all[i]
+    if one.removed {
+      return
+    }
+    let facts = file_at(one.path)
+    let inside = disk.name_at(one.path)
+    if steps(one.path) != one.steps or self.lacks(i) {
+      self.unlisten(i)
+      self.listen(i)
+    }
+    self.all[i].facts = facts
+    if one.facts == "" and facts == "" {
+      return
+    }
+    if facts == "" {
+      self.gone.push(Item(0, one.path, inside, one.facts))
+    } else if one.facts == "" {
+      self.all[i].sum = self.sum_of(self.all[i])
+      self.made.push(Item(0, one.path, inside, facts))
+    } else if self.contents {
+      let sum = self.sum_of(self.all[i])
+      self.all[i].sum = sum
+      let was = sum != one.sum ? one.facts : one.facts.slice(0, disk.SIZE) + facts.slice(disk.SIZE, disk.MODE) + one.facts.slice(disk.MODE, disk.FACTS)
+      if sum != one.sum or was.slice(disk.MODE, disk.TOUCHED) != facts.slice(disk.MODE, disk.TOUCHED) {
+        self.changed.push(Pair(0, one.path, inside, facts.slice(0, disk.SIZE) + was.slice(disk.SIZE, disk.FACTS), facts, sum != one.sum))
+      }
+    } else if one.facts != facts or written {
+      self.changed.push(Pair(0, one.path, inside, one.facts, facts, written))
+    }
+  }
+
+  private fn sum_of(self, one: Single) -> Int {
+    self.contents and one.facts != "" ? disk.sum(one.path, disk.info_of(one.facts).size) : 0
+  }
+
+  // Whether a folder on the way wasn't there, or couldn't be listened to.
+  private fn lacks(self, i: Int) -> Bool {
+    self.compare <= 0 and self.all[i].sources.contains(-1)
+  }
+
+  private var fn listen(self, i: Int) {
+    var one = self.all[i]
+    one.steps = steps(one.path)
+    one.sources = []
+    for step in one.steps {
+      let told = self.compare < 0 or (self.compare == 0 and disk.is_told(step.folder))
+      let id = told ? system.listen(self.key, step.folder, true, true) : -1
+      if id > 0 {
+        var users = self.sources[id] ?? []
+        if not users.contains(i) {
+          users.push(i)
+        }
+        self.sources[id] = users
+      } else if told and id != -110 and not self.lacks(i) {
+        self.refused = -id
+        self.troubles.push(Trouble(one.path, system.failure(step.folder, -id)))
+      }
+      one.sources.push(id > 0 ? id : -1)
+    }
+    self.all[i] = one
+  }
+
+  private var fn unlisten(self, i: Int) {
+    for id in self.all[i].sources {
+      if id < 0 {
+        continue
+      }
+      var left: List[Int] = []
+      for user in self.sources[id] ?? [] {
+        if user != i {
+          left.push(user)
+        }
+      }
+      if left.len() == 0 {
+        self.sources.remove(id)
+        self.unused.push(id)
+      } else {
+        self.sources[id] = left
+      }
+    }
+  }
+}
+
+// The facts of the file at a path, through links; "" when there is none.
+fn file_at(path: String) -> String {
+  let facts = disk.look(path, true).facts
+  facts == "" or disk.is_folder(facts) or disk.what_of(facts) == disk.Link ? "" : facts
+}
+
+// The most links that a system follows on the way to one file.
+let LINKS = 40
+
+// Every link on the way to a file, and the file itself.
+fn steps(path: String) -> List[Step] {
+  var out: List[Step] = []
+  var here = path.starts_with("/") ? "/" : "."
+  var waiting = path.split("/")
+  waiting.reverse()
+  var links = 0
+  while waiting.len() > 0 {
+    let name = waiting[waiting.len() - 1]
+    let _ = waiting.pop()
+    if name == "" or name == "." {
+      continue
+    }
+    let there = here == "." ? name : disk.join(here, name)
+    let to = links < LINKS ? disk.link_of(there) : ""
+    if to != "" {
+      links++
+      out.push(Step(here, name))
+      var parts = to.split("/")
+      parts.reverse()
+      for part in parts {
+        waiting.push(part)
+      }
+      if to.starts_with("/") {
+        here = "/"
+      }
+    } else if waiting.len() == 0 {
+      out.push(Step(here, name))
+    } else {
+      here = there
+    }
+  }
+  out
+}

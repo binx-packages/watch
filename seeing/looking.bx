@@ -1,0 +1,251 @@
+/*
+  looking: a folder is looked at again, because the system said something about it or
+  because it's time. A part of `Tree` (seeing/tree.bx).
+*/
+
+import places.disk
+import places.system
+import seeing.listing.{Difference}
+import seeing.tree.{Folder, Item, Pair, Tree, Trouble, place}
+import time
+
+// What was said about a folder and hasn't been looked at.
+type Dirty {
+  all: Bool = false              // look at every name
+  names: Map[String, Int] = {}   // or at these; with what was said
+}
+
+// A file that was written so short before it was looked at may be written again
+// without another date: disks count in steps of some milliseconds.
+let STEP_NS = 20_000_000
+
+extend Tree {
+  // `trust`: each time the system says that a file was written, it's told, also when
+  // it looks the same.
+  var fn look_at(self, at: String, dirty: Dirty, trust: Bool) {
+    let f = match self.folders[at] {
+      some(folder) -> folder
+      none -> return
+    }
+    self.folders[at] = Folder(f.root, f.path, f.inside, f.facts, f.source)
+    var new = f
+    new.looked_ns = time.now().ns
+    var found: List[Difference] = []
+    if dirty.all {
+      let looked = disk.list(f.path, self.set.follow)
+      if looked.trouble.letter == 0 {
+        new.list = self.chosen(f, looked.facts)
+        found = listing.differences(f.list, new.list)
+      } else if not looked.trouble.is_gone() {
+        self.troubles.push(Trouble(f.path, looked.trouble.failure("read the folder", f.path)))
+      }
+    } else {
+      for name in dirty.names.keys() {
+        let was = listing.facts_of(f.list, name)
+        var now = disk.look(disk.join(f.path, name), self.set.follow).facts
+        if now != "" and self.leaves_out(f, name, disk.is_folder(now)) {
+          now = ""
+        }
+        if was != now {
+          found.push(Difference(side(was, now), name, was, now))
+          new.list = listing.with(new.list, name, now)
+        }
+      }
+    }
+    self.folders[at] = new
+    for d in found {
+      self.take(f, d, (dirty.names[d.name] ?? 0) & system.WRITTEN != 0)
+    }
+    self.look_closer(f, new, dirty, trust)
+    if self.set.choice.gitignore {
+      for d in found {
+        if d.name == ".gitignore" {
+          self.other_rules(at)
+        }
+      }
+    }
+  }
+
+  // Files that look the same as before, and aren't.
+  private var fn look_closer(self, was: Folder, now: Folder, dirty: Dirty, trust: Bool) {
+    for name in dirty.names.keys() {
+      let facts = listing.facts_of(now.list, name)
+      if (dirty.names[name] ?? 0) & system.WRITTEN == 0 or facts == "" or disk.is_folder(facts) {
+        continue
+      }
+      let recent = disk.number(facts, disk.CHANGED, 11) > was.looked_ns - STEP_NS
+      if facts == listing.facts_of(was.list, name) and (trust or recent) {
+        self.pair(now, name, facts, facts, true)
+      }
+    }
+    if self.set.contents and now.source < 0 and dirty.all {
+      for row in listing.rows(now.list) {
+        if row.facts == listing.facts_of(was.list, row.name) {
+          self.pair(now, row.name, row.facts, row.facts, false)
+        }
+      }
+    }
+  }
+
+  private var fn pair(self, f: Folder, name: String, was: String, now: String, written: Bool) {
+    let path = disk.join(f.path, name)
+    var differs = written
+    var facts = now
+    if self.set.contents and disk.what_of(now) == disk.File {
+      let at = place(f.root, path)
+      let sum = disk.sum(path, disk.info_of(now).size)
+      differs = sum != (self.sums[at] ?? 0)
+      self.sums[at] = sum
+      if not differs {
+        // The dates changed and nothing else did.
+        facts = now.slice(0, disk.SIZE) + was.slice(disk.SIZE, disk.MODE) + now.slice(disk.MODE, disk.FACTS)
+      }
+    }
+    if differs or was != facts {
+      self.changed.push(Pair(f.root, path, f.inside, was, facts, differs and (written or was == now)))
+    }
+  }
+
+  // Under another watch, because the first one is gone.
+  var fn begin_again(self, key: Int) {
+    self.key = key
+    self.sources = {}
+    self.unused = []
+    for i in 0..self.roots.len() {
+      if self.roots[i].facts != "" {
+        self.again(place(i, self.roots[i].path), self.roots[i].facts)
+      }
+    }
+    self.unused = []
+  }
+
+  // One difference: what it means for what is known.
+  private var fn take(self, f: Folder, d: Difference, written: Bool) {
+    let path = disk.join(f.path, d.name)
+    let at = place(f.root, path)
+    if d.was != "" and d.now != "" and d.was.byte(0) == d.now.byte(0) {
+      if not disk.is_folder(d.now) {
+        self.pair(f, d.name, d.was, d.now, written)
+      } else if disk.same_thing(d.was, d.now) or not self.folders.has(at) {
+        self.changed.push(Pair(f.root, path, f.inside, d.was, d.now))
+        self.keep_facts(at, d.now)
+      } else {
+        self.changed.push(Pair(f.root, path, f.inside, d.was, d.now))
+        self.again(at, d.now)
+      }
+      return
+    }
+    if d.was != "" {
+      self.gone.push(Item(f.root, path, f.inside, d.was))
+      self.names--
+      self.sums.remove(at)
+      self.leave(at)
+    }
+    if d.now != "" {
+      self.made.push(Item(f.root, path, f.inside, d.now))
+      self.names++
+      if self.set.contents and disk.what_of(d.now) == disk.File {
+        self.sums[at] = disk.sum(path, disk.info_of(d.now).size)
+      }
+      if disk.is_folder(d.now) and self.roots[f.root].deep and not self.is_above(f, d.now) {
+        self.enter(Folder(f.root, path, f.inside, d.now, 0, base: (self.folders[place(f.root, f.path)] ?? f).levels))
+      }
+    }
+  }
+
+  private var fn keep_facts(self, at: String, facts: String) {
+    match self.folders[at] {
+      some(f) -> {
+        var new = f
+        new.facts = facts
+        self.folders[at] = new
+      }
+      none -> {}
+    }
+  }
+
+  // Another folder took its place: what is in both is compared, by name.
+  var fn again(self, at: String, facts: String) {
+    let f = self.folders[at] ?? panic("watch: a folder that isn't known")
+    let gone = self.gone
+    let made = self.made
+    self.gone = []
+    self.made = []
+    self.leave(at)
+    let old = self.gone
+    self.gone = gone
+    self.enter(Folder(f.root, f.path, f.inside, facts, 0, base: f.base))
+    let new = self.made
+    self.made = made
+    self.match_names(old, new)
+  }
+
+  private var fn match_names(self, old: List[Item], new: List[Item]) {
+    var now: Map[String, String] = {}
+    for item in new {
+      now[item.path] = item.facts
+    }
+    var both: Map[String, Bool] = {}
+    for item in old {
+      match now[item.path] {
+        some(facts) -> {
+          if item.facts.byte(0) == facts.byte(0) {
+            both[item.path] = true
+            if item.facts != facts {
+              self.changed.push(Pair(item.root, item.path, item.inside, item.facts, facts))
+            }
+          } else {
+            self.gone.push(item)
+          }
+        }
+        none -> self.gone.push(item)
+      }
+    }
+    for item in new {
+      if not both.has(item.path) {
+        self.made.push(item)
+      }
+    }
+  }
+
+  // Another .gitignore: some names count from now on, and others don't any more.
+  // That is no change on the disk, so nothing is said about those.
+  private var fn other_rules(self, at: String) {
+    let f = self.folders[at] ?? panic("watch: a folder that isn't known")
+    let made = self.made
+    let gone = self.gone
+    let before = self.folders
+    self.again(at, f.facts)
+    let after = self.folders
+    let new_made = self.made
+    let new_gone = self.gone
+    self.made = made
+    self.gone = gone
+    for item in new_made.slice(made.len(), new_made.len()) {
+      if self.counted(before, item) {
+        self.made.push(item)
+      }
+    }
+    for item in new_gone.slice(gone.len(), new_gone.len()) {
+      if self.counted(after, item) {
+        self.gone.push(item)
+      }
+    }
+  }
+
+  // Whether an item counts by the rules of these folders.
+  private fn counted(self, folders: Map[String, Folder], item: Item) -> Bool {
+    match folders[place(item.root, disk.folder_of(item.path))] {
+      some(f) -> not self.leaves_out(f, item.path.slice(disk.name_at(item.path), item.path.len()), disk.is_folder(item.facts))
+      none -> false
+    }
+  }
+}
+
+private fn side(was: String, now: String) -> listing.Side {
+  if was == "" {
+    listing.New
+  } else {
+    now == "" ? listing.Gone : listing.Both
+  }
+}

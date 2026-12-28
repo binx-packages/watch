@@ -1,0 +1,118 @@
+/*
+  system: what the system says about changes, inotify on Linux and FSEvents on a
+  Mac. The C is in c/system.c. On both, what it says are hints: something happened
+  at this name. What changed is found by looking (seeing/).
+*/
+
+import places.disk.{Trouble}
+import time
+
+extern fn watch_open(key: Int, wants: Int, room: Int) -> Int
+extern fn watch_close(key: Int)
+extern fn watch_folder(key: Int, path: String, top: Bool, flat: Bool) -> Int
+extern fn watch_drop(key: Int, id: Int)
+extern fn watch_hints(key: Int) -> String
+extern fn watch_say(key: Int, id: Int, what: Int, pair: Int, path: String)
+
+// What happened, added up: the numbers of c/system.c.
+let MADE = 1
+let GONE = 2
+let WRITTEN = 4
+let DETAILS = 8
+let MOVED_FROM = 16
+let MOVED_TO = 32
+let IS_FOLDER = 64
+let ITSELF = 128
+let LOST = 256
+let OPENED = 512
+let READ = 1_024
+let CLOSED = 2_048
+let CLOSED_UNWRITTEN = 4_096
+let ACCESS = 7_680  // the four before this
+let TOUCHED = 8_192
+let CHANGES = 8_639 // all but ACCESS and IS_FOLDER
+
+type Hint {
+  source: Int
+  what: Int
+  pair: Int    // the same number: two halves of a rename
+  path: String // inside the source; "" is the folder itself
+}
+
+type Said {
+  hints: List[Hint]
+  lost: Bool = false   // the system had too much to say: look at everything
+  closed: Bool = false // the watch is gone, with the program that held it
+}
+
+type Opened {
+  key: Int
+  trouble: Trouble = Trouble()
+}
+
+// A new watch: `wants` is OPENED and its like, `room` the bytes that may wait. Its
+// number comes from the clock, and not from a counter: a helper that starts again
+// (`"c": "isolated"`) would count from 1, and give one watch the number of another.
+fn open(wants: Int, room: Int) -> Opened {
+  var key = time.now_ns()
+  while true {
+    let code = watch_open(key, wants, room)
+    if code != -107 {
+      return Opened(key, Trouble(-code))
+    }
+    key++
+  }
+}
+
+fn close(key: Int) {
+  watch_close(key)
+}
+
+// The number of the source, or what went wrong as a number below 0.
+fn listen(key: Int, path: String, top: Bool, flat: Bool) -> Int {
+  watch_folder(key, path, top, flat)
+}
+
+fn drop(key: Int, source: Int) {
+  watch_drop(key, source)
+}
+
+fn hints(key: Int) -> Said {
+  read(watch_hints(key))
+}
+
+private fn read(text: String) -> Said {
+  if text.byte(0) == 45 {
+    return Said([], closed: true)
+  }
+  var out: List[Hint] = []
+  var at = 1
+  while at < text.len() {
+    let from = at + 20
+    var to = from
+    while text.byte(to) != 0 or text.byte(to + 1) != 47 {
+      to++
+    }
+    out.push(Hint(
+      disk.number(text, at, 11),
+      disk.number(text, at + 11, 3),
+      disk.number(text, at + 14, 6),
+      text.slice(from, to)
+    ))
+    at = to + 2
+  }
+  Said(out, text.byte(0) == 33)
+}
+
+// ================================================================ failures
+
+// Why the system won't tell about a folder, and what to do about it.
+fn failure(path: String, letter: Int) -> Error {
+  let place = "could not watch \"{disk.shown(path)}\""
+  match letter {
+    119 -> Unavailable("{place}: Linux lets each user watch a limited number of folders, and all are taken. Allow more with `sudo sysctl fs.inotify.max_user_watches=524288` (in /etc/sysctl.conf to keep it), leave out folders with ignore(), or compare instead with by(\"polling\")")
+    102 -> Unavailable("{place}: this program has too many files open (`ulimit -n`), or its user too many watches: allow more with `sudo sysctl fs.inotify.max_user_instances=1024`, or compare instead with by(\"polling\")")
+    115 -> Unavailable("{place}: this system doesn't tell this program about changes (a sandbox may refuse it). Compare instead with by(\"polling\")")
+    _ -> Trouble(letter).failure("watch", path)
+  }
+}

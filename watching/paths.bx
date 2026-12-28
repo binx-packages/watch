@@ -1,0 +1,169 @@
+/*
+  paths: what is watched, and the questions of the program. A part of `Engine`
+  (watching/running.bx).
+*/
+
+import places.disk
+import places.system
+import seeing.telling.{Telling}
+import seeing.tree
+import watching.running.{Answer, Ask, Engine, Known, Watched}
+import watching.settings.{Place}
+
+extend Engine {
+  // ------------------------------------------------------------ paths
+
+  var fn add(self, p: Place) {
+    self.failure = none
+    for known in self.places {
+      if known.path == p.path and known.reach == p.reach {
+        return
+      }
+    }
+    let looked = disk.look(p.path, true)
+    let folder = looked.facts != "" and disk.is_folder(looked.facts)
+    if looked.facts == "" and p.reach != settings.One and not (self.how.may_be_missing and looked.trouble.is_gone()) {
+      self.failure = looked.trouble.failure("watch", p.path)
+    } else if looked.facts != "" and not folder and p.reach != settings.One {
+      self.failure = Invalid("\"{p.path}\" isn't a folder: watch it with file()")
+    } else if folder and p.reach == settings.One {
+      self.failure = Invalid("\"{p.path}\" is a folder: watch it with folder() or tree()")
+    } else if p.reach == settings.One {
+      self.add_file(p)
+    } else {
+      self.add_folder(p)
+    }
+  }
+
+  private var fn add_file(self, p: Place) {
+    let folder = disk.look(disk.folder_of(p.path), true)
+    if folder.facts == "" and not (self.how.may_be_missing and folder.trouble.is_gone()) {
+      self.failure = folder.trouble.failure("watch", p.path)
+      return
+    }
+    let i = self.singles.free_number()
+    self.singles.refused = 0
+    self.singles.add(i, p.path)
+    if self.is_refused(self.singles.refused) {
+      self.singles.remove(i)
+      self.failure = system.failure(p.path, self.singles.refused)
+    } else {
+      self.places.push(Known(p.path, p.reach, i))
+      if self.how.from_start and self.singles.all[i].facts != "" {
+        self.tell_found([tree.Item(0, p.path, disk.name_at(p.path), self.singles.all[i].facts)])
+      }
+    }
+    self.singles.troubles = []
+  }
+
+  private var fn add_folder(self, p: Place) {
+    let i = self.tree.free_number()
+    self.tree.refused = 0
+    self.tree.add(i, p.path, p.reach == settings.Whole)
+    if self.is_refused(self.tree.refused) {
+      self.failure = system.failure(p.path, self.tree.refused)
+    } else if self.tree.is_full() {
+      self.failure = Unavailable("\"{p.path}\" has more than {self.how.most_names} names to watch: leave out folders with ignore(), or allow more with most()")
+    }
+    if self.tree.refused != 0 {
+      // The system tells this program nothing: from here on everything is compared.
+      self.tree.troubles = []
+    }
+    for t in self.tree.troubles {
+      if t.path == p.path {
+        self.failure = t.error
+      }
+    }
+    match self.failure {
+      some(_) -> {
+        self.tree.remove(i)
+        self.tree.troubles = []
+        self.let_go()
+      }
+      none -> {
+        self.places.push(Known(p.path, p.reach, i))
+        if self.how.from_start {
+          self.tell_found(self.tree.made)
+        }
+      }
+    }
+    self.tree.made = []
+  }
+
+  // Whether that is a reason to stop: a system that doesn't tell anything can be
+  // replaced by comparing, unless the program wants it.
+  private fn is_refused(self, letter: Int) -> Bool {
+    letter != 0 and (letter != 115 or self.how.who == settings.System)
+  }
+
+  private var fn tell_found(self, items: List[tree.Item]) {
+    for c in telling.told(items, [], [], Telling(self.telling.choice, ["made"], self.telling.whole)) {
+      var found = c
+      found.kind = "found"
+      if self.telling.wants(found) {
+        self.told.push(found)
+      }
+    }
+  }
+
+  private var fn answer(self, ask: Ask) {
+    self.failure = none
+    var watched: List[Watched] = []
+    match ask.question {
+      Add(path, reach) -> {
+        self.add(Place(path, reach))
+        self.settle()
+      }
+      Remove(path) -> self.remove(path)
+      What -> watched = self.watched()
+      Look -> {
+        self.listen()
+        self.mark_all()
+        self.settle()
+      }
+      Close -> {}
+    }
+    match self.failure {
+      some(e) -> {
+        let failed: Answer! = e
+        ask.answer.send(failed)
+      }
+      none -> ask.answer.send(Answer(watched))
+    }
+  }
+
+  private var fn remove(self, path: String) {
+    var left: List[Known] = []
+    for known in self.places {
+      if known.path != path {
+        left.push(known)
+      } else if known.reach == settings.One {
+        self.singles.remove(known.index)
+      } else {
+        self.tree.remove(known.index)
+      }
+    }
+    if left.len() == self.places.len() {
+      self.failure = NotFound("\"{path}\" isn't watched")
+    }
+    self.places = left
+    self.let_go()
+  }
+
+  private fn watched(self) -> List[Watched] {
+    var out: List[Watched] = []
+    for known in self.places {
+      if known.reach == settings.One {
+        let one = self.singles.all[known.index]
+        out.push(Watched(known.path, known.reach, one.facts != "", one.sources.contains(-1)))
+        continue
+      }
+      var compared = false
+      for at in self.tree.compared.keys() {
+        compared = compared or at.starts_with("{known.index}:")
+      }
+      out.push(Watched(known.path, known.reach, self.tree.roots[known.index].facts != "", compared))
+    }
+    out
+  }
+}

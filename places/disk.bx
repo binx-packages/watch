@@ -1,0 +1,277 @@
+/*
+  disk: what is at a path, and what a folder holds. The C is in c/disk.c.
+
+  A path here is a String, also when the disk's name isn't UTF-8: each byte that
+  isn't text is a 0 and two letters ("\0ff"). No system has a 0 in a name, so
+  nothing else looks like it. `shown` is for people, `raw` is as the disk has it.
+
+  What is known of a name is a text of 82 letters, its facts. Most of the time
+  they are only compared, and that needs no reading:
+
+    0   the kind: f, d, l or o      1   y: a link was followed
+    2   the disk                    13  its number there      24  when it was made
+    35  the size                    46  when it was written
+    57  permissions                 59  owner                 65  group
+    71  when any of it changed
+
+  A folder is one text, sorted: `/`, the name, a 0 and a `/`, the facts, and so on.
+  Tens of thousands of names are a few megabytes this way.
+*/
+
+import time
+
+extern fn watch_look(path: String, follow: Bool) -> String
+extern fn watch_list(path: String, follow: Bool) -> String
+extern fn watch_link(path: String) -> String
+extern fn watch_real(path: String) -> String
+extern fn watch_text(path: String, most: Int) -> Bytes?
+extern fn watch_is_told(path: String) -> Bool
+extern fn watch_sum(path: String, from: Int, count: Int, sum: Int) -> Int?
+
+// Where things are in the facts.
+let MADE_AT = 24
+let SIZE = 35
+let CHANGED = 46
+let MODE = 57
+let OWNER = 59
+let GROUP = 65
+let TOUCHED = 71
+let FACTS = 82
+
+// Bytes that are read before other processes have their turn.
+let PART = 4_194_304
+
+enum What {
+  File = "file"
+  Folder = "folder"
+  Link = "link"
+  Other = "other" // a pipe, a socket, a device
+}
+
+// Size, dates and permissions, as they were when the package looked.
+type Info {
+  size: Int       // in bytes
+  changed_ns: Int // when it was written: nanoseconds since 1970
+  mode: Int       // the permissions as a number: see `permissions()`
+  owner: Int      // the numbers of a user and a group
+  group: Int
+  disk: Int       // the same two numbers: the same file
+  number: Int
+
+  // When it was written.
+  fn changed(self) -> time.Time {
+    time.from_unix(0).add(time.nanoseconds(self.changed_ns))
+  }
+
+  // As `chmod` takes them: "644".
+  fn permissions(self) -> String {
+    let rest = "{self.mode >> 6 & 7}{self.mode >> 3 & 7}{self.mode & 7}"
+    self.mode > 511 ? "{self.mode >> 9}{rest}" : rest
+  }
+
+  fn same_file(self, other: Info) -> Bool {
+    self.disk == other.disk and self.number == other.number
+  }
+}
+
+// ================================================================ facts
+
+// A number, 6 bits to a letter, the lowest first.
+fn number(text: String, at: Int, letters: Int) -> Int {
+  var out = 0
+  for i in 0..letters {
+    out = out | (text.byte(at + i) - 48) << (6 * i)
+  }
+  out
+}
+
+fn info_of(facts: String) -> Info {
+  Info(
+    number(facts, SIZE, 11),
+    number(facts, CHANGED, 11),
+    number(facts, MODE, 2),
+    number(facts, OWNER, 6),
+    number(facts, GROUP, 6),
+    number(facts, 2, 11),
+    number(facts, 13, 11)
+  )
+}
+
+fn what_of(facts: String) -> What {
+  match facts.byte(0) {
+    102 -> File
+    100 -> Folder
+    108 -> Link
+    _ -> Other
+  }
+}
+
+fn is_folder(facts: String) -> Bool {
+  facts.byte(0) == 100
+}
+
+// The disk and the number, for something that is known by them.
+fn identity(facts: String) -> String {
+  facts.slice(2, MADE_AT)
+}
+
+// Whether it's the same thing under both names. Numbers are given out again when a
+// file is gone, so the day it was made counts too; where the disk doesn't keep it
+// (all "0"), what is in it.
+fn same_thing(a: String, b: String) -> Bool {
+  if a.byte(0) != b.byte(0) or a.slice(2, SIZE) != b.slice(2, SIZE) {
+    return false
+  }
+  a.slice(MADE_AT, SIZE) != "00000000000" or is_folder(a) or a.slice(SIZE, MODE) == b.slice(SIZE, MODE)
+}
+
+// ================================================================ asking
+
+// Why something couldn't be looked at, as a letter of the C.
+type Trouble {
+  letter: Int = 0
+
+  fn is_gone(self) -> Bool {
+    self.letter == 110
+  }
+
+  fn message(self) -> String {
+    match self.letter {
+      110 -> "no such file or folder"
+      112 -> "permission denied"
+      105 -> "the path can't be used"
+      102, 70 -> "too many files are open"
+      109 -> "not enough memory"
+      _ -> "the disk couldn't be read"
+    }
+  }
+
+  fn failure(self, what: String, path: String) -> Error {
+    let message = "could not {what} \"{shown(path)}\": {self.message()}"
+    match self.letter {
+      110 -> NotFound(message)
+      112 -> Forbidden(message)
+      105 -> Invalid(message)
+      _ -> Unavailable(message)
+    }
+  }
+}
+
+// The facts of what is at a path, "" when it couldn't be asked.
+type Looked {
+  facts: String
+  trouble: Trouble = Trouble()
+}
+
+fn read_answer(answer: String) -> Looked {
+  if answer.byte(0) == 43 {
+    return Looked(answer.slice(1, answer.len()))
+  }
+  Looked("", Trouble(answer.byte(1)))
+}
+
+// `follow`: of a link, what it leads to; when that is nothing, the link itself.
+fn look(path: String, follow: Bool) -> Looked {
+  read_answer(watch_look(path, follow))
+}
+
+// What a folder holds, as one text.
+fn list(path: String, follow: Bool) -> Looked {
+  read_answer(watch_list(path, follow))
+}
+
+// What is written in a link, "" when it isn't one.
+fn link_of(path: String) -> String {
+  read_answer(watch_link(path)).facts
+}
+
+// The path from `/`, without links and `..`; "" when nothing is there.
+fn real(path: String) -> String {
+  read_answer(watch_real(path)).facts
+}
+
+// A small file: at most so many bytes of it.
+fn small(path: String, most: Int) -> Bytes? {
+  watch_text(path, most)
+}
+
+// Whether the system tells about changes there: not of a disk on another computer.
+fn is_told(path: String) -> Bool {
+  watch_is_told(path)
+}
+
+// A number for all that is in a file, 0 when it can't be read. Part by part, so a
+// large file doesn't keep the others waiting.
+fn sum(path: String, size: Int) -> Int {
+  var out = 1
+  var at = 0
+  while true {
+    match watch_sum(path, at, PART, out) {
+      some(n) -> out = n
+      none -> return 0
+    }
+    at += PART
+    if at >= size {
+      break
+    }
+  }
+  out
+}
+
+// ================================================================ names
+
+fn shown(path: String) -> String {
+  if path.contains("\0") {
+    raw(path).to_string_lossy()
+  } else {
+    path
+  }
+}
+
+// As the disk has it.
+fn raw(path: String) -> Bytes {
+  if not path.contains("\0") {
+    return path.to_bytes()
+  }
+  let parts = path.split("\0")
+  var out = parts[0].to_bytes().to_list()
+  for part in parts.slice(1, parts.len()) {
+    out.push(hex(part.byte(0)) * 16 + hex(part.byte(1)))
+    out.append(part.slice(2, part.len()).to_bytes())
+  }
+  out.to_bytes()
+}
+
+private fn hex(letter: Int) -> Int {
+  letter > 57 ? letter - 87 : letter - 48
+}
+
+// "src/main.bx" from "src" and "main.bx".
+fn join(folder: String, name: String) -> String {
+  if name == "" {
+    folder
+  } else if folder.ends_with("/") {
+    folder + name
+  } else {
+    "{folder}/{name}"
+  }
+}
+
+// The folder a path is in: "." for "main.bx".
+fn folder_of(path: String) -> String {
+  let at = name_at(path)
+  if at == 0 {
+    "."
+  } else {
+    at == 1 ? "/" : path.slice(0, at - 1)
+  }
+}
+
+// Where the last name of a path starts.
+fn name_at(path: String) -> Int {
+  var i = path.len()
+  while i > 0 and path.byte(i - 1) != 47 {
+    i--
+  }
+  i
+}

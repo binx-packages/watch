@@ -1,0 +1,4 @@
+.binx/
+binx.lock
+bench/rust/target/
+.DS_Store
