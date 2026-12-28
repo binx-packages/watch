@@ -2,8 +2,10 @@
   tree_test: real files, and what the system says about them.
 */
 
+import command
 import fs
 import helping
+import os
 import watch
 
 fn test_a_file_is_made_written_renamed_and_removed() -> ! {
@@ -184,4 +186,38 @@ fn test_thousands_at_once() -> ! {
   }
   assert_eq(n, 3_030)
   w.close()
+}
+
+fn sh(script: String, argument: String) -> Int! {
+  command.new("sh").arg("-c").arg(script).arg("sh").arg(argument).run().code
+}
+
+// A Mac refuses such names.
+fn test_names_that_are_not_utf8() -> ! {
+  if os.system() != "linux" {
+    return
+  }
+  let top = helping.folder()
+  let w = helping.calm(top).start()
+  assert_eq(sh("cd \"$1\" && mkdir \"$(printf 'caf\\351')\" && echo 1 > \"$(printf 'caf\\351/\\377')\"", top), 0)
+  w.look()
+  let made = helping.next(w).changes
+  assert_eq(helping.texts(top, made), ["made: caf\u{fffd}", "made: caf\u{fffd}/\u{fffd}"])
+  let name = made[1].bytes()
+  assert_eq(name.slice(name.len() - 6, name.len()).hex(), "636166e92fff")
+
+  assert_eq(sh("cd \"$1\" && mv \"$(printf 'caf\\351')\" \"$(printf '\\376')\"", top), 0)
+  w.look()
+  let moved = helping.next(w).changes
+  assert_eq(moved.len(), 2)
+  assert_eq(moved[0].kind, watch.Renamed)
+  let old = moved[0].old_bytes()
+  assert_eq(old.slice(old.len() - 4, old.len()).hex(), "636166e9")
+  w.close()
+
+  // By itself too: the system says it in the same way.
+  let other = watch.tree(top).start()
+  assert_eq(sh("cd \"$1\" && rm \"$(printf '\\376/\\377')\"", top), 0)
+  let _ = helping.until(other, top, ["removed: \u{fffd}/\u{fffd}"])
+  other.close()
 }

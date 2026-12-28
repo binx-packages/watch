@@ -123,6 +123,23 @@ fn test_a_watch_that_is_lost_in_the_system() -> ! {
 
 // ================================================================ what is looked at
 
+// A Mac tells about a whole tree from its top, and Linux folder by folder.
+fn test_which_folder_a_hint_is_about() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a/b/c.txt"])
+  let e = helping.engine(watch.tree(top))
+  let at = e.tree.folders.keys()[0]
+  let spot = fn(path: String) -> String {
+    let found = e.tree.spot(at, path)
+    "{found.at.replace(at, "")} {found.name}"
+  }
+  assert_eq(spot("a/b/c.txt"), "/a/b c.txt")
+  assert_eq(spot("a/new/c.txt"), "/a new")
+  assert_eq(spot("a"), " a")
+  assert_eq(spot(""), " ")
+  system.close(e.tree.key)
+}
+
 // A disk counts time in steps, so a file can be written twice at one date. The system
 // said it; it was forgotten when many names were looked at in one folder.
 fn test_written_twice_at_the_same_time() -> ! {
