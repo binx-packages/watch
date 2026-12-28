@@ -35,7 +35,6 @@ type File {
   facts: String = ""    // of the open file, when it was looked at last
   position: Int = 0     // up to where it was read
   kept: Bytes           // the last bytes before that
-  rest: Bytes           // the start of a line whose end isn't there yet
   rest_since: Int = 0
   number: Int = 0
   is_new: Bool = false
@@ -51,6 +50,10 @@ type Reader {
   lines: Channel[Line!]
   keys: shared.Table[Int, Bool]
   files: List[File] = []
+
+  // Of each file, the start of a line whose end isn't there yet. It's kept apart so
+  // that it grows in place: joining it to each new part would be quadratic.
+  rests: List[List[Byte]] = []
 
   // For the limit: lines in this second.
   second: Int = 0
@@ -70,7 +73,8 @@ type Reader {
       _ -> {}
     }
     for path in self.how.paths {
-      self.files.push(File(path, kept: "".to_bytes(), rest: "".to_bytes()))
+      self.files.push(File(path, kept: "".to_bytes()))
+      self.rests.push([])
       let i = self.files.len() - 1
       self.open(i)
       let letter = self.files[i].trouble
@@ -240,23 +244,23 @@ type Reader {
       if data.byte(at) == NEW_LINE {
         self.give(i, data.slice(from, at), first + from, first + at + 1, true)
         from = at + 1
-      } else if at - from + self.files[i].rest.len() >= self.how.longest_line {
+      } else if at - from + self.rests[i].len() >= self.how.longest_line {
         self.give(i, data.slice(from, at), first + from, first + at, false)
         from = at
       }
     }
     if from < data.len() {
-      if self.files[i].rest.len() == 0 {
+      if self.rests[i].len() == 0 {
         self.files[i].rest_since = time.now_ms()
       }
-      self.files[i].rest = self.files[i].rest + data.slice(from, data.len())
+      self.rests[i].append(data.slice(from, data.len()))
     }
   }
 
   // A line without its end, when it's time.
   private var fn give_rest(self, i: Int, at_once: Bool) {
     let f = self.files[i]
-    if f.rest.len() == 0 {
+    if self.rests[i].len() == 0 {
       return
     }
     let waited = self.how.unfinished_ms > 0 and time.now_ms() - f.rest_since >= self.how.unfinished_ms
@@ -267,11 +271,16 @@ type Reader {
 
   private var fn give(self, i: Int, part: Bytes, start: Int, end: Int, whole: Bool) {
     let f = self.files[i]
-    var line = f.rest.len() == 0 ? part : f.rest + part
-    self.files[i].rest = "".to_bytes()
+    let before = self.rests[i].len()
+    var line = part
+    if before > 0 {
+      self.rests[i].append(part)
+      line = self.rests[i].to_bytes()
+      self.rests[i] = []
+    }
     self.ask_limit()
     if not self.may {
-      self.files[i].skipped = f.skipped + end - start + f.rest.len()
+      self.files[i].skipped = f.skipped + end - start + before
       return
     }
     if whole and line.len() > 0 and line.byte(line.len() - 1) == RETURN {
@@ -285,7 +294,7 @@ type Reader {
       f.path,
       text ?? line.to_string_lossy(),
       f.number + 1,
-      start - f.rest.len(),
+      start - before,
       end,
       whole,
       f.is_new,

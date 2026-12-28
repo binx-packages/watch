@@ -1,0 +1,23 @@
+/*
+  engine_test: the turns of a watch, taken by the test: what can't be left to luck.
+*/
+
+import fs
+import helping
+import watch
+import watching.running.{Answer, Ask}
+
+// The answer came first, and the batch a moment later: on a busy machine a program
+// that asked for a look and then read what waited saw nothing.
+fn test_what_a_look_finds_is_there_before_its_answer() -> ! {
+  let top = helping.folder()
+  var e = helping.engine(helping.calm(top))
+  fs.write("{top}/a.txt", "1")
+  let batches: Channel[watch.Batch] = channel(4)
+  let answer: Channel[Answer!] = channel(1)
+  e.answer(Ask(running.Look, answer), batches)
+  match batches.receive_within(0) {
+    Message(batch) -> assert_eq(helping.texts(top, batch.changes), ["made: a.txt"])
+    TimedOut, Closed -> panic("the answer is there and the batch isn't")
+  }
+}

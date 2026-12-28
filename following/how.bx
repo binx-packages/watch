@@ -25,12 +25,12 @@ type Following {
   stops_at_end: Bool = false
   only_this_file: Bool = false
   has_to_exist: Bool = false
-  longest_line: Int = 1_048_576
+  longest_line: Int = 262_144
   unfinished_ms: Int = 0
   a_second: Int = 0
   over: Over = Wait
   tick_ms: Int = 50
-  lines_kept: Int = 1_000
+  lines_kept: Int = 256
 
   // Everything that is in the file, and then what comes.
   fn from_start(self) -> Following {

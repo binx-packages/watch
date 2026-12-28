@@ -185,14 +185,3 @@ fn test_thousands_at_once() -> ! {
   assert_eq(n, 3_030)
   w.close()
 }
-
-// It was told a moment later, so a program that didn't wait saw nothing.
-fn test_what_a_look_finds_is_there_when_it_returns() -> ! {
-  let top = helping.folder()
-  let w = helping.calm(top).start()
-  for i in 0..300 {
-    fs.write("{top}/{i}", "")
-    assert_eq(helping.after_look(w, top), ["made: {i}"])
-  }
-  w.close()
-}

@@ -1,0 +1,412 @@
+/*
+  tail_test: files that are followed: from where, what happens to them meanwhile, and
+  what a line says.
+*/
+
+import command
+import fs
+import helping
+import math
+import time
+import watch
+
+// The next lines, as "number:text".
+fn next(t: watch.Tail, count: Int) -> List[String]! {
+  var out: List[String] = []
+  for _ in 0..count {
+    match t.next_within(helping.PATIENCE) {
+      Message(got) -> {
+        let line = got?
+        out.push("{line.number}:{line.text}")
+      }
+      TimedOut, Closed -> panic("only {out.join(" ")} came")
+    }
+  }
+  out
+}
+
+// One more, whole.
+fn one(t: watch.Tail) -> watch.Line! {
+  let line = t.next()?
+  line ?? panic("the tail ended")
+}
+
+// Whether nothing comes for a moment.
+fn is_silent(t: watch.Tail) -> Bool {
+  match t.next_within(60) {
+    TimedOut -> true
+    Message(_), Closed -> false
+  }
+}
+
+// All of them, for a tail that ends.
+fn all(t: watch.Tail) -> List[watch.Line]! {
+  var out: List[watch.Line] = []
+  for got in t.lines {
+    out.push(got?)
+  }
+  out
+}
+
+fn texts(lines: List[watch.Line]) -> List[String] {
+  var out: List[String] = []
+  for line in lines {
+    out.push(line.text)
+  }
+  out
+}
+
+// ================================================================ from where
+
+fn test_what_is_added_from_now_on() -> ! {
+  let log = "{helping.folder()}/app.log"
+  fs.write(log, "old\n")
+  let t = watch.tail(log).tick(5).start()
+  fs.append(log, "Montreal\nLa")
+  assert_eq(next(t, 1), ["1:Montreal"])
+  fs.append(log, "val\n")
+  let line = one(t)
+  assert_eq(line.text, "Laval")
+  assert_eq(line.path, log)
+  assert_eq(line.start, 13)
+  assert_eq(line.end, 19)
+  assert(line.whole and not line.is_new_file)
+  assert_eq(line.bytes(), "Laval".to_bytes())
+  t.close()
+  assert_eq(all(t).len(), 0)
+}
+
+fn test_all_of_a_file_once() -> ! {
+  let log = "{helping.folder()}/app.log"
+  fs.write(log, "one\n\nthree\r\nno end")
+  let lines = all(watch.tail(log).from_start().once().start())
+  assert_eq(texts(lines), ["one", "", "three", "no end"])
+  assert_eq(lines[2].whole, true)
+  assert_eq(lines[3].whole, false)
+  assert_eq(lines[3].start, 12)
+  assert_eq(lines[3].end, 18)
+
+  fs.write(log, "")
+  assert_eq(all(watch.tail(log).from_start().once().start()).len(), 0)
+}
+
+fn test_the_last_lines() -> ! {
+  let log = "{helping.folder()}/app.log"
+  for text in ["", "\n", "a", "a\n", "a\nb", "\n\n\n", "a\nb\nc\n", "x\n".repeat(70_000), "{"y".repeat(70_000)}\nz\n"] {
+    fs.write(log, text)
+    var expected = text.split("\n")
+    if expected[expected.len() - 1] == "" {
+      let _ = expected.pop()
+    }
+    for n in [-1, 0, 1, 2, 3, 40_000, 100_000] {
+      let count = n < 0 ? 0 : n > expected.len() ? expected.len() : n
+      let got = texts(all(watch.tail(log).last(n).once().start()))
+      assert_eq(got.len(), count)
+      assert(got == expected.slice(expected.len() - count, expected.len()))
+    }
+  }
+}
+
+fn test_from_a_place() -> ! {
+  let log = "{helping.folder()}/app.log"
+  fs.write(log, "one\ntwo\nthree\n")
+  let from = fn(n: Int) -> List[String]! => texts(all(watch.tail(log).from_position(n).once().start()))
+  assert_eq(from(4), ["two", "three"])
+  assert_eq(from(6), ["o", "three"])
+  assert_eq(from(-5), ["one", "two", "three"])
+  assert_eq(from(1_000), [])
+}
+
+fn test_goes_on_after_a_mark() -> ! {
+  let top = helping.folder()
+  let log = "{top}/app.log"
+  fs.write(log, "one\ntwo\nthree\n")
+  let mark = all(watch.tail(log).from_start().once().start())[1].mark()
+  assert_eq(texts(all(watch.tail(log).after(mark).once().start())), ["three"])
+
+  // Another file has the name by now: all of it is new.
+  fs.rename(log, "{top}/app.log.1")
+  fs.write(log, "four\nfive\nsix\nseven\n")
+  assert_eq(texts(all(watch.tail(log).after(mark).once().start())), ["four", "five", "six", "seven"])
+
+  // It was emptied and is shorter than the mark.
+  fs.write("{top}/app.log.1", "x\n")
+  assert_eq(texts(all(watch.tail("{top}/app.log.1").after(mark).once().start())), [])
+
+  for bad in ["", "abc", "a-b", "a-b-c", "{mark}x", "0000000000000000000000--5"] {
+    assert(helping.why(watch.tail(log).after(bad).start()).ends_with("isn't a mark: it's what line.mark() gives"))
+  }
+}
+
+// ================================================================ what happens to a log
+
+fn test_a_rotated_log() -> ! {
+  let top = helping.folder()
+  let log = "{top}/app.log"
+  fs.write(log, "")
+  let t = watch.tail(log).tick(5).start()
+  for round in 0..5 {
+    fs.append(log, "{round} first\n")
+    assert_eq(next(t, 1), ["{round == 0 ? 1 : 2}:{round} first"])
+
+    // The last lines of the old one come after its new name, without an end even.
+    fs.rename(log, "{top}/{round}.log")
+    fs.append("{top}/{round}.log", "{round} last\nno end")
+    fs.write(log, "{round} new\n")
+    let n = round == 0 ? 2 : 3
+    assert_eq(next(t, 3), ["{n}:{round} last", "{n + 1}:no end", "1:{round} new"])
+  }
+  t.close()
+}
+
+fn test_says_which_file_is_new() -> ! {
+  let top = helping.folder()
+  let log = "{top}/app.log"
+  let t = watch.tail(log).tick(5).start()
+  helping.make(top, ["app.log=one\ntwo\n"])
+  assert_eq(one(t).is_new_file, true)
+  assert_eq(one(t).is_new_file, false)
+  t.close()
+}
+
+// logrotate's `copytruncate`.
+fn test_a_log_that_is_emptied() -> ! {
+  let log = "{helping.folder()}/app.log"
+  fs.write(log, "before\n")
+  let t = watch.tail(log).from_start().tick(5).start()
+  assert_eq(next(t, 1), ["1:before"])
+  fs.write(log, "a\n")
+  assert_eq(next(t, 1), ["1:a"])
+
+  // Emptied and longer than before, between two looks.
+  fs.write(log, "something longer\nthan what was there\n")
+  assert_eq(next(t, 2), ["1:something longer", "2:than what was there"])
+  t.close()
+}
+
+fn test_a_log_that_goes_away_and_comes_back() -> ! {
+  let log = "{helping.folder()}/app.log"
+  fs.write(log, "one\n")
+  let t = watch.tail(log).from_start().tick(5).start()
+  assert_eq(next(t, 1), ["1:one"])
+  fs.remove(log)
+  assert(is_silent(t))
+  fs.write(log, "two\n")
+  assert_eq(next(t, 1), ["1:two"])
+  t.close()
+}
+
+fn test_this_file_and_not_its_name() -> ! {
+  let top = helping.folder()
+  let log = "{top}/app.log"
+  fs.write(log, "one\n")
+  let t = watch.tail(log).from_start().this_file().tick(5).start()
+  assert_eq(next(t, 1), ["1:one"])
+  fs.append(log, "two\nno end")
+  fs.rename(log, "{top}/old.log")
+  fs.write(log, "not this\n")
+  assert_eq(texts(all(t)), ["two", "no end"])
+
+  // Also when it's removed.
+  let other = watch.tail(log).from_start().this_file().tick(5).start()
+  assert_eq(next(other, 1), ["1:not this"])
+  fs.remove(log)
+  assert_eq(all(other).len(), 0)
+}
+
+// ================================================================ files that can't be read
+
+fn test_files_that_are_not_there() -> ! {
+  let top = helping.folder()
+  let log = "{top}/app.log"
+  let why = helping.why(watch.tail(log).must_exist().start())
+  assert_eq(why, "could not follow \"{log}\": no such file or folder")
+  assert_eq(helping.why(watch.tail(top).start()), "\"{top}\" is a folder: only files have lines to follow")
+  assert_eq(all(watch.tail(log).once().start()).len(), 0)
+}
+
+fn test_says_once_that_a_file_can_not_be_read() -> ! {
+  let top = helping.folder()
+  let log = "{top}/app.log"
+  let t = watch.tail(log).tick(5).start()
+  helping.make(top, ["app.log->app.log"])
+  match t.next_within(helping.PATIENCE) {
+    Message(got) -> assert_eq(helping.why(got), "could not follow \"{log}\": the path can't be used")
+    TimedOut, Closed -> panic("nothing was said")
+  }
+  assert(is_silent(t))
+  fs.remove(log)
+  fs.write(log, "one\n")
+  assert_eq(next(t, 1), ["1:one"])
+  t.close()
+}
+
+// ================================================================ lines
+
+fn test_a_long_line_comes_in_parts() -> ! {
+  let log = "{helping.folder()}/app.log"
+  fs.write(log, "abcdefgh\nabcd\nxy")
+  let lines = all(watch.tail(log).from_start().longest(4).once().start())
+  assert_eq(texts(lines), ["abcd", "efgh", "abcd", "xy"])
+  assert_eq([lines[0].whole, lines[1].whole, lines[2].whole, lines[3].whole], [false, true, true, false])
+  assert_eq([lines[1].start, lines[1].end, lines[2].start], [4, 9, 9])
+
+  // Over many reads.
+  fs.write(log, "{"z".repeat(1_000_000)}\nend\n")
+  let long = all(watch.tail(log).from_start().longest(300_000).once().start())
+  assert_eq([long[0].text.len(), long[1].text.len(), long[2].text.len(), long[3].text.len()], [300_000, 300_000, 300_000, 100_000])
+  assert_eq(long[4].text, "end")
+}
+
+fn test_a_line_whose_end_does_not_come() -> ! {
+  let log = "{helping.folder()}/app.log"
+  fs.write(log, "Password: ")
+  let t = watch.tail(log).from_start().unfinished(10).tick(5).start()
+  assert_eq(next(t, 1), ["1:Password: "])
+  fs.append(log, "more\n")
+  assert_eq(next(t, 1), ["2:more"])
+  t.close()
+}
+
+fn test_a_line_that_is_not_utf8() -> ! {
+  let log = "{helping.folder()}/app.log"
+  let raw = Bytes.from_list([99, 97, 102, 233]) ?? "".to_bytes()
+  fs.write_bytes(log, raw + "\n".to_bytes())
+  let line = all(watch.tail(log).from_start().once().start())[0]
+  assert_eq(line.text, "caf\u{fffd}")
+  assert_eq(line.bytes(), raw)
+}
+
+// Whatever the bytes and wherever they are cut, the lines are those of the file.
+fn test_random_bytes() -> ! {
+  let log = "{helping.folder()}/app.log"
+  for _ in 0..60 {
+    var data: List[Byte] = []
+    for _ in 0..math.random_int(0, 3_000) {
+      data.push(math.random_int(0, 5) == 0 ? 10 : math.random_int(0, 255))
+    }
+    fs.write_bytes(log, data.to_bytes())
+    let longest = math.random_int(1, 60)
+    var back: List[Byte] = []
+    for line in all(watch.tail(log).from_start().longest(longest).once().start()) {
+      assert_eq(line.start, back.len())
+      back.append(line.bytes())
+      while back.len() < line.end {
+        back.push(data[back.len()])
+      }
+      assert(line.end - line.start <= longest + 2)
+    }
+    assert(back.to_bytes() == data.to_bytes())
+  }
+}
+
+// ================================================================ limits
+
+fn test_at_most_so_many_lines_a_second() -> ! {
+  let log = "{helping.folder()}/app.log"
+  fs.write(log, "1\n2\n3\n4\n5\n")
+  let waited = all(watch.tail(log).from_start().limit(2, "wait").once().start())
+  assert_eq(texts(waited), ["1", "2", "3", "4", "5"])
+  assert(waited[4].read_at.ns - waited[0].read_at.ns >= 1_900_000_000)
+}
+
+fn test_lines_above_the_limit_are_left_out() -> ! {
+  let log = "{helping.folder()}/app.log"
+  fs.write(log, "")
+  let t = watch.tail(log).limit(2, "skip").tick(5).start()
+  fs.append(log, "1\n2\n3\n{"4\n".repeat(20_000)}")
+  let first = next(t, 2)
+  assert_eq(first, ["1:1", "2:2"])
+
+  // Lines after that second say how much there was in between.
+  var skipped = 0
+  while skipped == 0 {
+    fs.append(log, "5\n")
+    match t.next_within(50) {
+      Message(got) -> skipped = got?.skipped
+      TimedOut, Closed -> {}
+    }
+  }
+  assert(skipped > 0)
+  t.close()
+}
+
+// ================================================================ several, and the end
+
+fn test_several_files() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a.log=1\n", "b.log=2\n"])
+  let t = watch.tail_all(["{top}/a.log", "{top}/b.log"]).from_start().tick(5).start()
+  fs.append("{top}/b.log", "3\n")
+  var got: List[String] = []
+  for _ in 0..3 {
+    let line = one(t)
+    got.push("{line.path.replace("{top}/", "")} {line.text}")
+  }
+  got.sort()
+  assert_eq(got, ["a.log 1", "b.log 2", "b.log 3"])
+  t.finish()
+  assert_eq(all(t).len(), 0)
+}
+
+fn test_finishes_with_what_is_there() -> ! {
+  let log = "{helping.folder()}/app.log"
+  fs.write(log, "")
+  let t = watch.tail(log).tick(5).start()
+  fs.append(log, "one\ntwo")
+  t.finish()
+  assert_eq(texts(all(t)), ["one", "two"])
+}
+
+private fn soon_a_circle(top: String) {
+  time.sleep(30)
+  helping.make(top, ["broken.log->broken.log"]) catch e {
+    panic(e.message)
+  }
+}
+
+fn test_a_function_for_each_line() -> ! {
+  let log = "{helping.folder()}/app.log"
+  fs.write(log, "one\ntwo\n")
+  watch.tail(log).from_start().once().run(fn(line) -> ! {
+    assert(line.text.len() == 3)
+  })
+  var said = ""
+  watch.tail(log).from_start().run(fn(line) -> ! {
+    if line.number == 2 {
+      return error("enough")
+    }
+  }) catch e {
+    said = e.message
+  }
+  assert_eq(said, "enough")
+
+  // What can't be read ends it too.
+  let top = helping.folder()
+  let broken = "{top}/broken.log"
+  spawn soon_a_circle(top)
+  watch.tail(broken).tick(5).run(fn(line) => print(line.text)) catch e {
+    said = e.message
+  }
+  assert_eq(said, "could not follow \"{broken}\": the path can't be used")
+}
+
+fn test_numbers_have_to_make_sense() {
+  for t in [watch.tail("a").longest(0), watch.tail("a").tick(0), watch.tail("a").buffer(-1)] {
+    assert(helping.why(t.start()).starts_with("the numbers of a tail have to be 1 or more"))
+  }
+  for t in [watch.tail("a").limit(-1, "wait"), watch.tail("a").unfinished(-1)] {
+    assert_eq(helping.why(t.start()), "limit() and unfinished() take 0 or more")
+  }
+}
+
+fn test_a_pipe() -> ! {
+  let pipe = "{helping.folder()}/pipe"
+  assert_eq(command.new("mkfifo").arg(pipe).run()?.code, 0)
+  let t = watch.tail(pipe).tick(5).start()
+  fs.append(pipe, "one\ntwo\n")
+  assert_eq(next(t, 2), ["1:one", "2:two"])
+  fs.append(pipe, "three\n")
+  assert_eq(next(t, 1), ["3:three"])
+  t.close()
+}

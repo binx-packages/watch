@@ -108,7 +108,7 @@ extend Engine {
     }
   }
 
-  private var fn answer(self, ask: Ask, batches: Channel[Batch]) {
+  var fn answer(self, ask: Ask, batches: Channel[Batch]) {
     self.failure = none
     var watched: List[Watched] = []
     match ask.question {
