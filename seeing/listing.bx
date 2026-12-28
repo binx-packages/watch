@@ -69,35 +69,70 @@ fn from_rows(all: List[Row]) -> String {
   parts.join("")
 }
 
-// Where a name is, or -1.
+// Where a name is, or where it would be: the first one that isn't smaller. It halves
+// the text and goes on to the next row from there.
 private fn place(list: String, name: String) -> Int {
-  list.find("/{name}\0/") ?? -1
+  var from = 0
+  var to = list.len()
+  while from < to {
+    let half = next_row(list, (from + to) / 2, to)
+    if half >= to {
+      break
+    }
+    if row_at(list, half).name < name {
+      from = half
+    } else {
+      to = half
+    }
+  }
+  while from < to {
+    let row = row_at(list, from)
+    if row.name >= name {
+      break
+    }
+    from += length(row)
+  }
+  from
+}
+
+// Where a row starts after `at`, or `to` when none does before that.
+private fn next_row(list: String, at: Int, to: Int) -> Int {
+  var i = at
+  while i < to {
+    if list.byte(i) == 0 and list.byte(i + 1) == 47 {
+      return i + 2 + disk.FACTS
+    }
+    i++
+  }
+  to
+}
+
+private fn is_at(list: String, at: Int, name: String) -> Bool {
+  at < list.len() and row_at(list, at).name == name
 }
 
 // The facts of a name, "" when it isn't there.
 fn facts_of(list: String, name: String) -> String {
   let at = place(list, name)
-  at < 0 ? "" : list.slice(at + name.len() + 3, at + name.len() + 3 + disk.FACTS)
+  is_at(list, at, name) ? row_at(list, at).facts : ""
 }
 
-// The listing with other facts for a name: "" takes it out.
-fn with(list: String, name: String, facts: String) -> String {
-  let new = facts == "" ? "" : written(Row(name, facts))
-  let at = place(list, name)
-  if at >= 0 {
-    return list.slice(0, at) + new + list.slice(at + name.len() + 3 + disk.FACTS, list.len())
-  }
-
-  // Before the first name that is larger.
-  var i = 0
-  while i < list.len() {
-    let row = row_at(list, i)
-    if row.name > name {
-      break
+// The listing with other facts for some names, each of them once: "" takes one out.
+fn with(list: String, others: List[Row]) -> String {
+  var sorted = others
+  sorted.sort_by(fn(row) => row.name)
+  var parts: List[String] = []
+  var from = 0
+  for row in sorted {
+    let at = place(list, row.name)
+    parts.push(list.slice(from, at))
+    if row.facts != "" {
+      parts.push(written(row))
     }
-    i += length(row)
+    from = is_at(list, at, row.name) ? at + length(row) : at
   }
-  list.slice(0, i) + new + list.slice(i, list.len())
+  parts.push(list.slice(from, list.len()))
+  parts.join("")
 }
 
 fn differences(was: String, now: String) -> List[Difference] {

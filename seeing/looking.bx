@@ -22,11 +22,13 @@ extend Tree {
   // `trust`: each time the system says that a file was written, it's told, also when
   // it looks the same.
   var fn look_at(self, at: String, dirty: Dirty, trust: Bool) {
-    let f = match self.folders[at] {
-      some(folder) -> folder
-      none -> return
+    if not self.folders.has(at) {
+      return
     }
-    self.folders[at] = Folder(f.root, f.path, f.inside, f.facts, f.source)
+    if dirty.all {
+      self.tidy(at)
+    }
+    let f = self.folder(at)
     var new = f
     new.looked_ns = time.now().ns
     var found: List[Difference] = []
@@ -38,24 +40,29 @@ extend Tree {
       } else if not looked.trouble.is_gone() {
         self.troubles.push(Trouble(f.path, looked.trouble.failure("read the folder", f.path)))
       }
+      self.folders[at] = new
     } else {
+      self.folders[at] = new
       for name in dirty.names.keys() {
-        let was = listing.facts_of(f.list, name)
+        let was = self.known(at, name)
         var now = disk.look(disk.join(f.path, name), self.set.follow).facts
         if now != "" and self.leaves_out(f, name, disk.is_folder(now)) {
           now = ""
         }
         if was != now {
           found.push(Difference(side(was, now), name, was, now))
-          new.list = listing.with(new.list, name, now)
+          self.note(at, name, now)
         }
       }
     }
-    self.folders[at] = new
+    var differs: Map[String, Bool] = {}
+    for d in found {
+      differs[d.name] = true
+    }
+    self.look_closer(at, f.looked_ns, differs, dirty, trust)
     for d in found {
       self.take(f, d, self.written.has(place(f.root, disk.join(f.path, d.name))))
     }
-    self.look_closer(f, new, dirty, trust)
     if self.set.choice.gitignore {
       for d in found {
         if d.name == ".gitignore" {
@@ -65,34 +72,37 @@ extend Tree {
     }
   }
 
-  // Files that look the same as before, and aren't.
-  private var fn look_closer(self, was: Folder, now: Folder, dirty: Dirty, trust: Bool) {
-    var names: List[String] = []
-    if self.written.len() > 0 {
-      if dirty.all {
-        for row in listing.rows(now.list) {
-          names.push(row.name)
-        }
-      } else {
-        names = dirty.names.keys()
-      }
-    }
-    for name in names {
-      let facts = listing.facts_of(now.list, name)
-      if facts == "" or disk.is_folder(facts) or not self.written.has(place(now.root, disk.join(now.path, name))) {
-        continue
-      }
-      let recent = disk.number(facts, disk.CHANGED, 11) > was.looked_ns - STEP_NS
-      if facts == listing.facts_of(was.list, name) and (trust or recent) {
-        self.pair(now, name, facts, facts, true)
-      }
-    }
-    if self.set.contents and now.source < 0 and dirty.all {
-      for row in listing.rows(now.list) {
-        if row.facts == listing.facts_of(was.list, row.name) {
-          self.pair(now, row.name, row.facts, row.facts, false)
+  // Files that look the same as before, and aren't: `differs` has the others.
+  private var fn look_closer(self, at: String, looked_ns: Int, differs: Map[String, Bool], dirty: Dirty, trust: Bool) {
+    let f = self.folder(at)
+    let bytes = self.set.contents and f.source < 0
+    if not dirty.all {
+      for name in dirty.names.keys() {
+        if not differs.has(name) and self.written.has(disk.join(at, name)) {
+          self.look_at_same(f, name, self.known(at, name), looked_ns, trust)
         }
       }
+    } else if bytes or self.written.len() > 0 {
+      for row in listing.rows(f.list) {
+        if differs.has(row.name) {
+          continue
+        }
+        if bytes {
+          self.pair(f, row.name, row.facts, row.facts, false)
+        } else if self.written.has(disk.join(at, row.name)) {
+          self.look_at_same(f, row.name, row.facts, looked_ns, trust)
+        }
+      }
+    }
+  }
+
+  // One that the system says was written.
+  private var fn look_at_same(self, f: Folder, name: String, facts: String, looked_ns: Int, trust: Bool) {
+    if facts == "" or disk.is_folder(facts) {
+      return
+    }
+    if trust or disk.number(facts, disk.CHANGED, 11) > looked_ns - STEP_NS {
+      self.pair(f, name, facts, facts, true)
     }
   }
 

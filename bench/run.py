@@ -6,7 +6,7 @@ Builds the programs (or takes them from the folder in WATCH_BENCH_BIN), makes a 
 temporary folder, and prints tables. The CPU time and the memory are those that the
 system counts for each program from its start to its end. Needs 150 MB of the disk.
 """
-import os, pathlib, statistics, subprocess, sys, tempfile
+import os, pathlib, re, statistics, subprocess, sys, tempfile, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 IDLE = int(sys.argv[1]) if len(sys.argv) > 1 else 20
@@ -34,11 +34,18 @@ def tree(top, folders, files):
 def measure(program, *arguments):
     """Its lines, CPU seconds and most megabytes."""
     p = subprocess.Popen([program, *map(str, arguments)], stdout=subprocess.PIPE, text=True)
+    memory = 0
+    if sys.platform == "linux":
+        # Its `ru_maxrss` begins with the memory of this script: it's asked while it runs.
+        status = pathlib.Path(f"/proc/{p.pid}/status")
+        while found := re.search(r"VmHWM:\s+(\d+)", status.read_text()):
+            memory = int(found[1]) / 1024
+            time.sleep(0.01)
     lines = p.stdout.read().split("\n")[:-1]
     _, status, used = os.wait4(p.pid, 0)
     if status:
         sys.exit(f"{program} {arguments}: ended with {status}")
-    memory = used.ru_maxrss / (1 if sys.platform == "linux" else 1024) / 1024
+    memory = memory or used.ru_maxrss / 1024 / 1024
     return lines, used.ru_utime + used.ru_stime, memory
 
 
@@ -75,7 +82,7 @@ with tempfile.TemporaryDirectory() as folder:
                 if who != "go":
                     lines, _, _ = measure(programs / who, "joined", top, file)
                     note(f"told after 50 ms of quiet, ms ({size})", who, statistics.median(map(int, lines[1:])) / 1000)
-                lines, base, memory = measure(programs / who, "idle", top, 0)
+                lines, _, memory = measure(programs / who, "idle", top, 1)
                 note(f"to start, ms ({size})", who, int(lines[0].split()[1]) / 1000)
                 note(f"most memory, MB ({size})", who, memory)
         for who in names:

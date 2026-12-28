@@ -45,6 +45,23 @@ fn test_what_a_look_finds_is_there_before_its_answer() -> ! {
   }
 }
 
+fn test_how_long_it_sleeps() -> ! {
+  let top = helping.folder()
+  var e = helping.engine(watch.tree(top).quiet(500).at_latest(10_000).tick(200))
+  let now = time.now_ms()
+  assert_eq(e.pause(), 200)
+  e.since = now
+  e.latest = now
+  assert_eq(e.pause(), 200)
+
+  // Up to the moment when it's to be told, and not a whole tick.
+  e.latest = now - 400
+  assert(e.pause() <= 100)
+  e.since = now - 20_000
+  assert_eq(e.pause(), 1)
+  system.close(e.tree.key)
+}
+
 // ================================================================ too much to say
 
 fn test_a_full_queue_is_told_and_nothing_is_missed() -> ! {

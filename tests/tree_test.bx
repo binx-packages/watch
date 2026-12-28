@@ -5,7 +5,10 @@
 import command
 import fs
 import helping
+import math
 import os
+import places.disk
+import seeing.listing
 import watch
 
 fn test_a_file_is_made_written_renamed_and_removed() -> ! {
@@ -186,6 +189,40 @@ fn test_thousands_at_once() -> ! {
   }
   assert_eq(n, 3_030)
   w.close()
+}
+
+// The text of a folder was written again for each name: 5,000 took 0.9 s, and ten
+// times as many a hundred times that. Counted in changes that wait, and not in time.
+fn test_many_names_one_by_one() -> ! {
+  let top = helping.folder()
+  var e = helping.engine(watch.tree(top).quiet(0))
+  let at = e.tree.folders.keys()[0]
+  var model: Map[String, String] = {}
+  var written = 0
+  for i in 0..20_000 {
+    let name = "{math.random_int(0, 3_000)}.txt"
+    let facts = math.random_int(0, 2) == 0 ? "" : "{i}".pad_left(disk.FACTS, "0")
+    let waiting = e.tree.loose.len()
+    e.tree.note(at, name, facts)
+    written += e.tree.loose.len() < waiting ? 1 : 0
+    model[name] = facts
+    let other = "{math.random_int(0, 3_000)}.txt"
+    assert_eq(e.tree.known(at, other), model[other] ?? "")
+  }
+  assert(written >= 10 and written <= 20)
+  e.tree.tidy(at)
+  e.tree.tidy(at)
+  let list = e.tree.folder(at).list
+  var there = 0
+  for name in model.keys() {
+    there += (model[name] ?? "") == "" ? 0 : 1
+    assert_eq(listing.facts_of(list, name), model[name] ?? "")
+  }
+  let rows = listing.rows(list)
+  assert_eq(rows.len(), there)
+  for i in 1..rows.len() {
+    assert(rows[i - 1].name < rows[i].name)
+  }
 }
 
 fn sh(script: String, argument: String) -> Int! {

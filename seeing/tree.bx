@@ -17,6 +17,7 @@ import places.system
 import seeing.choice.{Above, Choice}
 import seeing.listing
 import seeing.looking
+import seeing.loose.{Loose}
 import time
 
 // A folder that was asked for.
@@ -35,7 +36,7 @@ type Folder {
   facts: String       // its own, for the number on the disk
   source: Int         // above 0: hints come from there; 0: from one above; -1: it's compared
   list: String = ""
-  base: List[Level] = []   // the rules of .gitignore that come from above
+  base: List[Level]        // the rules of .gitignore that come from above
   levels: List[Level] = [] // and with its own
   looked_ns: Int = 0
 }
@@ -84,6 +85,11 @@ type Tree {
   sources: Map[Int, List[String]] = {}
   names: Int = 0
   sums: Map[String, Int] = {}
+
+  // What isn't in the lists yet: see seeing/loose.bx.
+  loose: List[Loose] = []
+  last_loose: Map[String, Int] = {}
+  loose_facts: Map[String, String] = {}
   written: Map[String, Bool] = {} // places of files that the system says were written
 
   // Found, and not told yet.
@@ -338,6 +344,7 @@ type Tree {
     while waiting.len() > 0 {
       let one = waiting[waiting.len() - 1]
       let _ = waiting.pop()
+      self.tidy(one)
       match self.folders[one] {
         some(f) -> {
           for row in listing.rows(f.list) {

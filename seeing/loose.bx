@@ -1,0 +1,72 @@
+/*
+  loose: changes in what a folder held that aren't in its text yet. A part of `Tree`
+  (seeing/tree.bx).
+
+  The text of a folder is written again as a whole. With each of 50,000 new files that
+  would be quadratic, so they wait here, and go into it together: when the text is
+  needed, or when there are as many as an eighth of all that is known.
+*/
+
+import places.disk
+import seeing.listing
+import seeing.tree.{Tree}
+
+// One that waits, and the one before it of the same folder: -1 is none.
+type Loose {
+  name: String
+  before: Int
+}
+
+let FEW = 1_000
+
+extend Tree {
+  // The facts of a name in a folder, "" when it isn't there.
+  fn known(self, at: String, name: String) -> String {
+    let waiting = self.last_loose.has(at) ? self.loose_facts[disk.join(at, name)] : none
+    waiting ?? listing.facts_of(self.folder(at).list, name)
+  }
+
+  // Other facts for a name: "" takes it out.
+  var fn note(self, at: String, name: String, facts: String) {
+    self.loose.push(Loose(name, self.last_loose[at] ?? -1))
+    self.last_loose[at] = self.loose.len() - 1
+    self.loose_facts[disk.join(at, name)] = facts
+    if self.loose.len() > FEW + self.names / 8 {
+      self.tidy_all()
+    }
+  }
+
+  // Puts what waits into the text of one folder.
+  var fn tidy(self, at: String) {
+    var i = self.last_loose[at] ?? -1
+    if i < 0 {
+      return
+    }
+    var new: List[listing.Row] = []
+    while i >= 0 {
+      let one = self.loose[i]
+      let place = disk.join(at, one.name)
+      match self.loose_facts[place] {
+        some(facts) -> {
+          new.push(listing.Row(one.name, facts))
+          self.loose_facts.remove(place)
+        }
+        none -> {}
+      }
+      i = one.before
+    }
+    self.last_loose.remove(at)
+    if self.last_loose.len() == 0 {
+      self.loose = []
+    }
+    var f = self.folder(at)
+    f.list = listing.with(f.list, new)
+    self.folders[at] = f
+  }
+
+  var fn tidy_all(self) {
+    for at in self.last_loose.keys() {
+      self.tidy(at)
+    }
+  }
+}

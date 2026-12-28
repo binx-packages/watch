@@ -5,7 +5,6 @@
 
 import places.disk
 import places.system.{Hint}
-import seeing.listing
 import seeing.looking.{Dirty}
 import seeing.telling.{Kind}
 import seeing.tree
@@ -136,7 +135,7 @@ extend Engine {
       let spot = self.tree.spot(at, hint.path)
       let f = self.tree.folder(spot.at)
       if spot.name != "" and not self.tree.leaves_out(f, spot.name, stub == "d") {
-        let facts = listing.facts_of(f.list, spot.name)
+        let facts = self.tree.known(spot.at, spot.name)
         self.tell_access(hint.what, disk.join(f.path, spot.name), f.inside, facts == "" ? stub : facts)
       }
     }
@@ -230,7 +229,7 @@ extend Engine {
       let spot = self.tree.spot(at, hint.path)
       let f = self.tree.folder(spot.at)
       let path = disk.join(f.path, spot.name)
-      if spot.name == "" or listing.facts_of(f.list, spot.name) != "" or self.tree.leaves_out(f, spot.name, stub == "d") {
+      if spot.name == "" or self.tree.known(spot.at, spot.name) != "" or self.tree.leaves_out(f, spot.name, stub == "d") {
         continue
       }
       if hint.what & (system.MADE | system.MOVED_TO) != 0 and not self.ghosts.has(path) and not (self.went[path] ?? false) {

@@ -117,8 +117,7 @@ type Engine {
       return
     }
     let now = time.now_ms()
-    let due = self.since >= 0 and (now - self.latest >= self.how.quiet_ms or now - self.since >= self.how.most_ms)
-    if due {
+    if self.since >= 0 and now >= self.due() {
       self.settle()
     }
     if self.how.every_ms > 0 and now >= self.next_compare and (self.since < 0 or now >= self.next_compare + self.how.most_ms) {
@@ -127,10 +126,22 @@ type Engine {
     }
   }
 
+  // When what is marked is told.
+  private fn due(self) -> Int {
+    let quiet = self.latest + self.how.quiet_ms
+    let most = self.since + self.how.most_ms
+    quiet < most ? quiet : most
+  }
+
   // How long to sleep, in milliseconds.
-  private fn pause(self) -> Int {
-    if self.waiting.len() > 0 or self.tree.set.compare <= 0 {
+  fn pause(self) -> Int {
+    if self.waiting.len() > 0 {
       return self.how.tick_ms
+    }
+    if self.tree.set.compare <= 0 {
+      // Not a whole tick when the quiet is over before that.
+      let left = self.since < 0 ? self.how.tick_ms : self.due() - time.now_ms()
+      return left < 1 ? 1 : left < self.how.tick_ms ? left : self.how.tick_ms
     }
     if self.how.every_ms == 0 {
       return 60_000
