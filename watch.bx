@@ -1,5 +1,21 @@
 /*
-  watch: know when files change, for BinX.
+  watch: know when files change, for BinX, and get the lines of a file as it grows.
+
+    let w = watch.tree("src").only(["*.bx"]).start()
+    for batch in w.batches {
+      for change in batch.changes {
+        print(change.text())
+      }
+    }
+
+    for line in watch.tail("app.log").start().lines {
+      print(line?.text)
+    }
+
+  watching/    the settings, the running watch and the process behind it
+  seeing/      what is known of the folders, and what is different
+  places/      the disk and the system, through the C in c/
+  following/   files that grow, line by line; it reads through c/disk.c too
 */
 
 export following.how.{Following, Over}

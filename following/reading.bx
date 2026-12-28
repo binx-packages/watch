@@ -315,7 +315,7 @@ type Reader {
       some(_) -> none
       none -> line
     }
-    self.lines.send(tail.known(given, disk.identity(f.facts), exact))
+    self.lines.send(tail.known(given, name_of(f.facts), exact))
   }
 
   // Whether another line may come in this second. With "wait", it waits until it may.
@@ -379,15 +379,23 @@ private fn before_last(key: Int, size: Int, lines: Int) -> Int {
 
 // ================================================================ a mark
 
-// Where to go on in a file: its start when the mark is of another one.
+// Which file it is, for a mark: when it was made counts too, because a disk gives the
+// number of a file out again once it's gone.
+private fn name_of(facts: String) -> String {
+  facts.slice(2, disk.SIZE)
+}
+
+// Where to go on in a file: its start when the mark is of another one, or when it was
+// emptied since.
 private fn place_after(mark: String, facts: String) -> Int {
   let parts = mark.split("-")
-  parts[0] == disk.identity(facts) ? parts[1].to_int() ?? 0 : 0
+  let position = parts[1].to_int() ?? 0
+  parts[0] == name_of(facts) and position <= disk.info_of(facts).size ? position : 0
 }
 
 private fn is_mark(text: String) -> Bool {
   let parts = text.split("-")
-  parts.len() == 2 and parts[0].len() == disk.MADE_AT - 2 and (parts[1].to_int() ?? -1) >= 0
+  parts.len() == 2 and parts[0].len() == disk.SIZE - 2 and (parts[1].to_int() ?? -1) >= 0
 }
 
 private fn trouble_with(path: String, letter: Int) -> Error {

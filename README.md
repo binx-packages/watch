@@ -180,7 +180,7 @@ It begins at the end, as `tail -F`. When the file is rotated, the old one is rea
 | `from_start()` | Everything that is in the file, and then what comes |
 | `last(10)` | The last lines first |
 | `from_position(4_096)` | From so many bytes after the start |
-| `after(mark)` | Goes on after a line that was read before: keep `line.mark()` in a file or a database. When another file has the name by now, it's read from its start |
+| `after(mark)` | Goes on after a line that was read before: keep `line.mark()` in a file or a database. When another file has the name by now, or it was emptied, it's read from its start |
 | `once()` | Ends at the end of the files, and doesn't wait for more |
 | `this_file()` | Follows the file and not its name, as `tail -f`: ends when the name leads to another file, or to none |
 | `must_exist()` | Fails when a file isn't there. Without it, it's read once it comes |
@@ -228,7 +228,7 @@ Of a watch, with what counts when you say nothing:
 
 ## Permissions
 
-`binx check --permissions` shows one: **`c`**. BinX can't yet ask a system for changes, so 800 lines of C in the folder `c/` do. That C also reads the names, sizes and dates in the folders you name, and that is why there is no `files` in the list: a permission for C is a permission for anything, and that has to be said.
+`binx check --permissions` shows one: **`c`**. BinX can't yet ask a system for changes, so 1,000 lines of C in the folder `c/` do. That C also reads the names, sizes and dates in the folders you name, and that is why there is no `files` in the list: a permission for C is a permission for anything, and that has to be said.
 
 What it does with it: it reads folders and `.gitignore` files, and the contents of files only for `contents()` and `tail`. It never writes, removes or connects to anything, and never runs a program. The [sandbox](https://github.com/binx-lang/compiler/blob/main/docs/sandbox.md) holds C too: give your program only the folders that it watches. On a Mac a sandbox also refuses the system's own messages about changes; then the package compares by itself (`watched()` says `compared`).
 
@@ -255,7 +255,7 @@ Calls to C never wait. A process of BinX asks every 20 ms, and that is the cost 
 - **Two changes that leave the same size and date** look like none where the package compares. `contents()` reads the files.
 - **The path that you give is text.** Names in it can be anything.
 - **`.git/info/exclude` and git's own settings** are read at the start, and not again. The file for a whole computer (`core.excludesFile`) isn't read.
-- **A log that is emptied and filled again with the very same first bytes**, up to where it was read, between two looks: that can't be told from one that nobody touched. Compressed logs aren't unpacked.
+- **A log that is emptied and filled again with the very same first bytes**, up to where it was read, between two looks: that can't be told from one that nobody touched. And of a log that is rotated twice within a tick (50 ms), the one in the middle is missed, as with `tail -F`. Compressed logs aren't unpacked.
 - **A network disk that hangs** holds up the call that asks it, and the other calls of this package with it.
 
 ## Tests

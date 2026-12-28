@@ -131,11 +131,16 @@ fn test_goes_on_after_a_mark() -> ! {
   fs.write(log, "four\nfive\nsix\nseven\n")
   assert_eq(texts(all(watch.tail(log).after(mark).once().start())), ["four", "five", "six", "seven"])
 
-  // It was emptied and is shorter than the mark.
+  // It was emptied since, and is shorter than the mark.
   fs.write("{top}/app.log.1", "x\n")
-  assert_eq(texts(all(watch.tail("{top}/app.log.1").after(mark).once().start())), [])
+  assert_eq(texts(all(watch.tail("{top}/app.log.1").after(mark).once().start())), ["x"])
 
-  for bad in ["", "abc", "a-b", "a-b-c", "{mark}x", "0000000000000000000000--5"] {
+  // The number of a file is given out again: when it was made counts too.
+  let parts = mark.split("-")
+  let older = "{parts[0].slice(0, parts[0].len() - 11)}00000000001-2"
+  assert_eq(texts(all(watch.tail("{top}/app.log.1").after(older).once().start())), ["x"])
+
+  for bad in ["", "abc", "a-b", "a-b-c", "{mark}x", "{"0".repeat(33)}--5"] {
     assert(helping.why(watch.tail(log).after(bad).start()).ends_with("isn't a mark: it's what line.mark() gives"))
   }
 }
