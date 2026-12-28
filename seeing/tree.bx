@@ -232,8 +232,11 @@ type Tree {
     if id < 0 {
       // What can't be read or has gone is said by who reads it, a moment later.
       if not [110, 112, 105].contains(-id) {
+        // Once for a batch: when a limit is reached, it's the same for each folder.
+        if self.refused == 0 {
+          self.troubles.push(Trouble(f.path, system.failure(f.path, -id)))
+        }
         self.refused = -id
-        self.troubles.push(Trouble(f.path, system.failure(f.path, -id)))
       }
       return
     }

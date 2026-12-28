@@ -332,10 +332,10 @@ fn test_a_system_that_tells_nothing_is_compared() -> ! {
 
   // As when it closes under our hands: each folder is refused from now on.
   system.close(e.tree.key)
-  helping.make(top, ["a/new/c.txt"])
+  helping.make(top, ["a/new/c.txt", "a/other/"])
   e.mark_all()
   e.settle()
-  assert_eq(helping.told(e, top), ["made: a/new", "made: a/new/c.txt"])
+  assert_eq(helping.told(e, top), ["made: a/new", "made: a/new/c.txt", "made: a/other"])
   assert_eq(e.waiting[0].problems.len(), 1)
   assert_eq(e.watched()[0].compared, true)
 

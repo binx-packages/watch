@@ -237,6 +237,7 @@ type Engine {
     self.accessed = {}
     self.lost = false
     self.tree.troubles = []
+    self.tree.refused = 0
     self.singles.troubles = []
   }
 
