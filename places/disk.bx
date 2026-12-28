@@ -140,6 +140,11 @@ type Trouble {
     self.letter == 110
   }
 
+  // Whether nothing can be there. With any other trouble it may well be.
+  fn is_missing(self) -> Bool {
+    self.letter == 110 or self.letter == 105
+  }
+
   fn message(self) -> String {
     match self.letter {
       110 -> "no such file or folder"

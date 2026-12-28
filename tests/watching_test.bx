@@ -7,6 +7,7 @@ import fs
 import helping
 import places.disk
 import places.system
+import seeing.looking.{Dirty}
 import time
 import watch
 
@@ -113,6 +114,23 @@ fn test_a_reader_that_is_slow() -> ! {
   w.close()
 }
 
+// On a Mac each folder kept twelve files of the program open, for the folders above it:
+// with the 256 that a program may have, twenty folders were too many.
+fn test_many_folders_keep_no_files_open() -> ! {
+  let top = helping.folder()
+  var how = watch.Watching()
+  for i in 0..100 {
+    helping.make(top, ["{i}/"])
+    how = how.tree("{top}/{i}")
+  }
+  let before = fs.list("/dev/fd").len()
+  let w = how.start()
+  assert(fs.list("/dev/fd").len() < before + 20)
+  helping.make(top, ["99/a.txt"])
+  let _ = helping.until(w, top, ["made: 99/a.txt"])
+  w.close()
+}
+
 fn test_folders_that_are_not_there_yet() -> ! {
   let top = helping.folder()
   let w = watch.tree("{top}/later").missing().every(20).start()
@@ -170,6 +188,75 @@ fn test_a_folder_that_can_not_be_read() -> ! {
   w.close()
   assert_eq(helping.why(watch.tree("{top}/shut").start()), shut)
   fs.set_permissions("{top}/shut", "755")
+}
+
+// When a disk doesn't answer, what was there isn't told as removed; it was once.
+fn test_a_disk_that_does_not_answer() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["way/in/a.txt=1", "way/in/b/c.txt=1"])
+  let way = "{top}/way"
+  let shut = fn(mode: String) -> ! => fs.set_permissions(way, mode)
+  shut("000")
+  let seen = fs.exists("{way}/in")
+  shut("755")
+  if seen {
+    // An administrator goes everywhere.
+    return
+  }
+  for who in [watch.Automatic, watch.Polling] {
+    let w = helping.calm("{way}/in").file("{way}/in/a.txt").by(who).every(0).start()
+    shut("000")
+    w.look()
+    let batch = helping.next(w)
+    assert_eq(batch.changes.len(), 0)
+    var said: List[String] = []
+    for p in batch.problems {
+      said.push(p.error.message.replace("{way}/", ""))
+    }
+    said.sort()
+    assert_eq(said, [
+      "could not look at \"in/a.txt\": permission denied",
+      "could not read the folder \"in\": permission denied",
+      "could not read the folder \"in/b\": permission denied"
+    ])
+
+    // It's said once, and not at each look.
+    assert_eq(helping.after_look(w, way), [])
+    shut("755")
+    fs.append("{way}/in/a.txt", "2")
+    assert_eq(helping.after_look(w, way), ["written: in/a.txt", "written: in/a.txt"])
+    shut("000")
+    w.look()
+    assert_eq(helping.next(w).problems.len(), 3)
+    shut("755")
+    w.close()
+  }
+}
+
+// Its names can be read and nothing about them.
+fn test_a_folder_that_shows_only_names() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["half/a.txt=1"])
+  let half = "{top}/half"
+  var e = helping.engine(helping.calm(top))
+  fs.set_permissions(half, "444")
+  if fs.exists("{half}/a.txt") {
+    return
+  }
+  e.mark_all()
+  e.settle()
+  assert_eq(helping.told(e, top), ["permissions: half"])
+  assert_eq(e.waiting[0].problems[0].error.message, "could not read the folder \"{half}\": permission denied")
+
+  // The same when only the name was hinted at.
+  e.waiting = []
+  let at = e.tree.folders.keys()[1]
+  e.dirty[at] = Dirty(names: {"a.txt": true})
+  e.settle()
+  assert_eq(helping.told(e, top), [])
+  assert_eq(e.waiting[0].problems[0].error.message, "could not look at \"{half}/a.txt\": permission denied")
+  fs.set_permissions(half, "755")
+  system.close(e.tree.key)
 }
 
 // ================================================================ what the system answers

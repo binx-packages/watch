@@ -5,7 +5,7 @@
 
 import places.disk
 import seeing.listing.{Difference}
-import seeing.tree.{Folder, Item, Pair, Tree, Trouble, place}
+import seeing.tree.{Folder, Item, Pair, Tree, place}
 import time
 
 // What was said about a folder and hasn't been looked at.
@@ -34,18 +34,23 @@ extend Tree {
     var found: List[Difference] = []
     if dirty.all {
       let looked = disk.list(f.path, self.set.follow)
+      self.complain(f.path, "read the folder", looked.trouble)
       if looked.trouble.letter == 0 {
         new.list = self.chosen(f, looked.facts)
         found = listing.differences(f.list, new.list)
-      } else if not looked.trouble.is_gone() {
-        self.troubles.push(Trouble(f.path, looked.trouble.failure("read the folder", f.path)))
       }
       self.folders[at] = new
     } else {
       self.folders[at] = new
       for name in dirty.names.keys() {
         let was = self.known(at, name)
-        var now = disk.look(disk.join(f.path, name), self.set.follow).facts
+        let path = disk.join(f.path, name)
+        let looked = disk.look(path, self.set.follow)
+        self.complain(path, "look at", looked.trouble)
+        if looked.trouble.letter != 0 and not looked.trouble.is_missing() {
+          continue
+        }
+        var now = looked.facts
         if now != "" and self.leaves_out(f, name, disk.is_folder(now)) {
           now = ""
         }

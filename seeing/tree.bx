@@ -97,6 +97,7 @@ type Tree {
   gone: List[Item] = []
   changed: List[Pair] = []
   troubles: List[Trouble] = []
+  said: Map[String, Int] = {} // the letters of those that last
 
   // A letter, when a folder couldn't be listened to: at the start that is a failure.
   refused: Int = 0
@@ -119,6 +120,7 @@ type Tree {
   // A new root under this number, with everything in it. What went wrong is in
   // `troubles`.
   var fn add(self, i: Int, path: String, deep: Bool) {
+    self.said.remove(path)
     if i == self.roots.len() {
       self.roots.push(Root(path, deep))
     } else {
@@ -127,13 +129,31 @@ type Tree {
     self.come(i)
   }
 
+  // Says why something can't be read: once, and not at each look.
+  var fn complain(self, path: String, what: String, trouble: disk.Trouble) {
+    if trouble.letter == 0 or trouble.is_gone() {
+      if self.said.len() > 0 {
+        self.said.remove(path)
+      }
+    } else if (self.said[path] ?? 0) != trouble.letter {
+      self.said[path] = trouble.letter
+      self.troubles.push(Trouble(path, trouble.failure(what, path)))
+    }
+  }
+
   // Looks at the folder itself: it may have gone, come back, or be another one.
   var fn check(self, i: Int) {
     let root = self.roots[i]
     if root.gone_for_good {
       return
     }
-    let facts = disk.look(root.path, true).facts
+    let looked = disk.look(root.path, true)
+    self.complain(root.path, "look at", looked.trouble)
+    if looked.trouble.letter != 0 and not looked.trouble.is_missing() {
+      // Nobody knows: what was there is still taken to be.
+      return
+    }
+    let facts = looked.facts
     let there = facts != "" and disk.is_folder(facts)
     if root.facts == "" {
       if there {
@@ -199,9 +219,7 @@ type Tree {
       f.source = self.listened
       f.looked_ns = time.now().ns
       let looked = disk.list(f.path, self.set.follow)
-      if looked.trouble.letter != 0 and not looked.trouble.is_gone() {
-        self.troubles.push(Trouble(f.path, looked.trouble.failure("read the folder", f.path)))
-      }
+      self.complain(f.path, "read the folder", looked.trouble)
       f.levels = self.own_rules(f, looked.facts)
       f.list = self.chosen(f, looked.facts)
       let at = place(f.root, f.path)

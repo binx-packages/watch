@@ -77,6 +77,8 @@ watch.tree("orders").only(["*.json"]).run(fn(batch) -> ! {
 })
 ```
 
+A disk that doesn't answer for a while (permissions that change, a network) isn't told as if everything was removed: it's a problem in a batch, once, and what was known stays.
+
 `start()` fails with `NotFound` when a folder isn't there, `Forbidden` when it can't be read, and `Unavailable` when the system has no room for another watch.
 
 ## What is told
@@ -234,7 +236,46 @@ What it does with it: it reads folders and `.gitignore` files, and the contents 
 
 [glob](https://github.com/binx-packages/glob), which comes along, needs nothing.
 
-SPEEDPLACE
+## Compared with Go and Rust
+
+With [fsnotify](https://github.com/fsnotify/fsnotify) 1.10.1 and [tail](https://github.com/nxadm/tail) 1.4.11 of Go, and [notify](https://github.com/notify-rs/notify) 9.0.1 with notify-debouncer-full 0.8.0 of Rust:
+
+| Watching | watch | fsnotify | notify with its debouncer |
+|---|---|---|---|
+| Made, written, removed, permissions | yes | yes | yes |
+| A rename as one change with both names | yes | two events, the old name isn't given | yes |
+| Whole trees | yes | folder by folder, by you | yes |
+| Files in a folder made a moment ago | yes | you have to look | yes |
+| Changes joined after some quiet | yes | by you | yes |
+| A new file that takes a name, as editors save | one `written` | create | rename |
+| The queue was full | everything is looked at again, and `lost` says so | an error | a mark on the event; looking is up to you |
+| A watched folder that is removed and comes back | yes | watch it again | on a Mac or by polling; on Linux watch it again |
+| One file, also when it's replaced | yes | watch its folder | watch its folder |
+| ... or reached through links that turn (Kubernetes) | yes | watch each folder | watch each folder |
+| Patterns, `.gitignore` | yes | no | no |
+| Size, date and permissions, before and after | yes | no | no |
+| By polling, by contents, only when you ask | yes | no | yes |
+| Polling chosen by itself where the system tells nothing | yes | no | no |
+| Opened, read, closed | on Linux | no | on Linux |
+| What was there at the start | `existing` | no | only by polling |
+| Its own number for each path, events as JSON | no | no | yes |
+| Windows, BSD | no | yes | yes |
+
+| Following a file | watch | nxadm/tail |
+|---|---|---|
+| Rotated, emptied, removed and back | yes | yes |
+| Emptied and longer again between two looks | yes | no |
+| From the end, the start, a place in bytes | yes | yes |
+| The last lines (`tail -n`) | yes | no |
+| Goes on after a mark, and knows when it's another file | yes | by you |
+| Several files at once | yes | one each |
+| Lines without an end, long lines, a limit a second, pipes | yes | yes |
+| Woken by the system | no, it looks every 50 ms | yes, or every 250 ms |
+
+## Speed
+
+SPEEDNUMBERS
+
 
 ## How it works
 
@@ -248,6 +289,7 @@ Calls to C never wait. A process of BinX asks every 20 ms, and that is the cost 
 
 - **Linux and macOS.** BinX has no Windows yet.
 - **A change is seen up to a tick (20 ms) later** than by a program that the system wakes. `quiet(0).tick(1)` makes that one millisecond, and costs more CPU.
+- **A Mac doesn't tell everything about files of other users**: for those, `by("polling")`.
 - **On a Mac** the system doesn't say who opened, read or closed a file, so those four kinds never come. With `quiet(0)` it may join what happened to one file within a few milliseconds.
 - **On Linux each folder takes one of the watches of its user** (`fs.inotify.max_user_watches`), and about 1 KB of the system's memory. When they run out, the message says what to do. A tree isn't told from its top there, and `fanotify`, which could, is for administrators.
 - **Writing through memory** (`mmap`) isn't told by either system. It's seen once the file's date changes and the folder is looked at.

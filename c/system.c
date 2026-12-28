@@ -230,7 +230,7 @@ static void tell(ref stream, void *info, size_t count, void *paths, const uint32
         uint32_t f = flags[i];
         int what = TOUCHED;
         if (f & 0x7) what |= LOST;             /* must look again, dropped by either side */
-        if (f & 0xE0) what |= ITSELF;          /* the root changed, a disk came or went */
+        if (f & 0xC0) what |= ITSELF;          /* a disk came or went */
         if (f & 0x100) what |= MADE;
         if (f & 0x200) what |= GONE;
         if (f & 0x20000) what |= IS_FOLDER;
@@ -240,7 +240,7 @@ static void tell(ref stream, void *info, size_t count, void *paths, const uint32
         if (!inside) {
             /* The folder itself: its own dates change with each name in it. */
             if (what & (LOST | ITSELF)) hint(s->of, s->id, what | ITSELF, 0, "", 0);
-            else if (len == s->real_len && (f & 0x4400)) hint(s->of, s->id, ITSELF, 0, "", 0);
+            else if (len == s->real_len && (f & 0x4F00)) hint(s->of, s->id, ITSELF, 0, "", 0);
             continue;
         }
         const char *rest = path + s->real_len + 1;
@@ -306,8 +306,9 @@ static int64_t add(watch *w, const char *path, bool top, bool flat) {
     ref name = fs.text(NULL, real, 0x08000100); /* UTF-8 */
     ref names = name ? fs.list(NULL, &name, 1, fs.callbacks) : NULL;
     context c = {.info = s};
-    /* At once and not in groups, with the folder itself, and file by file. */
-    if (names) s->stream = fs.make(NULL, tell, &c, names, UINT64_MAX, 0, 0x2 | 0x4 | 0x10);
+    /* At once and not in groups, and file by file. Without the flag for the folder
+       itself: for each one that would keep all the folders above it open. */
+    if (names) s->stream = fs.make(NULL, tell, &c, names, UINT64_MAX, 0, 0x2 | 0x10);
     if (names) fs.release(names);
     if (name) fs.release(name);
     if (!s->stream) {

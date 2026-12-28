@@ -194,12 +194,17 @@ binx_result watch_list(binx_text path, bool follow) {
     row *rows = NULL;
     size_t count = 0, room = 0;
     struct dirent *e;
-    while ((e = readdir(d))) {
+    code = 0;
+    while (errno = 0, (e = readdir(d)) != NULL) {
         const char *n = e->d_name;
         if (n[0] == '.' && (!n[1] || (n[1] == '.' && !n[2]))) continue;
         facts f;
-        /* Gone since: as if it had never been there. */
-        if (!facts_of(fd, n, follow, &f)) continue;
+        if (!facts_of(fd, n, follow, &f)) {
+            /* Gone since: as if it had never been there. But a folder that shows its
+               names and nothing else can't be read. */
+            if (errno == EACCES) code = errno;
+            continue;
+        }
         if (count == room) {
             room = room * 2 + 64;
             row *more = realloc(rows, room * sizeof *rows);
@@ -217,7 +222,14 @@ binx_result watch_list(binx_text path, bool follow) {
         add_facts(&raw, &f);
         rows[count++] = (row){at, len};
     }
+    /* Half a folder isn't one: what is missing would be told as removed. */
+    if (errno) code = errno;
     closedir(d);
+    if (code) {
+        free(raw.data);
+        free(rows);
+        return failed(code);
+    }
     text out = {0};
     text_add(&out, "+", 1);
     if (!raw.full && raw.len > 0) {

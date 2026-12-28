@@ -24,6 +24,7 @@ type Single {
   steps: List[Step] = []
   sources: List[Int] = [] // one for each step
   removed: Bool = false
+  said: Int = 0 // the letter of a trouble that lasts
 }
 
 type Singles {
@@ -94,7 +95,16 @@ type Singles {
     if one.removed {
       return
     }
-    let facts = file_at(one.path)
+    let looked = disk.look(one.path, true)
+    let letter = looked.trouble.is_missing() ? 0 : looked.trouble.letter
+    self.all[i].said = letter
+    if letter != 0 {
+      if letter != one.said {
+        self.troubles.push(Trouble(one.path, looked.trouble.failure("look at", one.path)))
+      }
+      return
+    }
+    let facts = as_file(looked.facts)
     let inside = disk.name_at(one.path)
     if steps(one.path) != one.steps or self.lacks(i) {
       self.unlisten(i)
@@ -174,8 +184,11 @@ type Singles {
 }
 
 // The facts of the file at a path, through links; "" when there is none.
-fn file_at(path: String) -> String {
-  let facts = disk.look(path, true).facts
+private fn file_at(path: String) -> String {
+  as_file(disk.look(path, true).facts)
+}
+
+private fn as_file(facts: String) -> String {
   facts == "" or disk.is_folder(facts) or disk.what_of(facts) == disk.Link ? "" : facts
 }
 
