@@ -174,20 +174,23 @@ fn test_what_is_refused() -> ! {
 fn test_a_folder_that_can_not_be_read() -> ! {
   let top = helping.folder()
   helping.make(top, ["shut/a.txt", "open/"])
-  fs.set_permissions("{top}/shut", "000")
-  let seen = fs.list("{top}/shut") catch _ { [] }
-  if seen.len() > 0 {
-    // An administrator reads everything.
-    return
-  }
   let shut = "could not read the folder \"{top}/shut\": permission denied"
+  disk.pretend("{top}/shut", 2, 112)
   let w = helping.calm(top).start()
   let batch = helping.next(w)
   assert_eq(batch.problems.len(), 1)
   assert_eq(batch.problems[0].error.message, shut)
   w.close()
   assert_eq(helping.why(watch.tree("{top}/shut").start()), shut)
-  fs.set_permissions("{top}/shut", "755")
+
+  // The second time as well.
+  let other = watch.tree("{top}/open").start()
+  other.add_tree("{top}/shut") catch _ {}
+  var said = ""
+  other.add_tree("{top}/shut") catch e { said = e.message }
+  assert_eq(said, shut)
+  disk.pretend("", 0, 0)
+  other.close()
 }
 
 // When a disk doesn't answer, what was there isn't told as removed; it was once.
@@ -195,17 +198,9 @@ fn test_a_disk_that_does_not_answer() -> ! {
   let top = helping.folder()
   helping.make(top, ["way/in/a.txt=1", "way/in/b/c.txt=1"])
   let way = "{top}/way"
-  let shut = fn(mode: String) -> ! => fs.set_permissions(way, mode)
-  shut("000")
-  let seen = fs.exists("{way}/in")
-  shut("755")
-  if seen {
-    // An administrator goes everywhere.
-    return
-  }
   for who in [watch.Automatic, watch.Polling] {
     let w = helping.calm("{way}/in").file("{way}/in/a.txt").by(who).every(0).start()
-    shut("000")
+    disk.pretend(way, 3, 112)
     w.look()
     let batch = helping.next(w)
     assert_eq(batch.changes.len(), 0)
@@ -222,15 +217,29 @@ fn test_a_disk_that_does_not_answer() -> ! {
 
     // It's said once, and not at each look.
     assert_eq(helping.after_look(w, way), [])
-    shut("755")
+    disk.pretend("", 0, 0)
     fs.append("{way}/in/a.txt", "2")
     assert_eq(helping.after_look(w, way), ["written: in/a.txt", "written: in/a.txt"])
-    shut("000")
+    disk.pretend(way, 3, 112)
     w.look()
     assert_eq(helping.next(w).problems.len(), 3)
-    shut("755")
+    disk.pretend("", 0, 0)
     w.close()
   }
+}
+
+// The same when only a name was hinted at.
+fn test_a_name_that_can_not_be_looked_at() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a.txt=1"])
+  var e = helping.engine(helping.calm(top))
+  disk.pretend("{top}/a.txt", 1, 111)
+  e.dirty[e.tree.folders.keys()[0]] = Dirty(names: {"a.txt": true})
+  e.settle()
+  assert_eq(helping.told(e, top), [])
+  assert_eq(e.waiting[0].problems[0].error.message, "could not look at \"{top}/a.txt\": the disk couldn't be read")
+  disk.pretend("", 0, 0)
+  system.close(e.tree.key)
 }
 
 // Its names can be read and nothing about them.
@@ -238,25 +247,16 @@ fn test_a_folder_that_shows_only_names() -> ! {
   let top = helping.folder()
   helping.make(top, ["half/a.txt=1"])
   let half = "{top}/half"
-  var e = helping.engine(helping.calm(top))
+  let w = helping.calm(top).start()
   fs.set_permissions(half, "444")
-  if fs.exists("{half}/a.txt") {
-    return
+  w.look()
+  let batch = helping.next(w)
+  assert_eq(helping.texts(top, batch.changes), ["permissions: half"])
+  if not fs.exists("{half}/a.txt") {
+    assert_eq(batch.problems[0].error.message, "could not read the folder \"{half}\": permission denied")
   }
-  e.mark_all()
-  e.settle()
-  assert_eq(helping.told(e, top), ["permissions: half"])
-  assert_eq(e.waiting[0].problems[0].error.message, "could not read the folder \"{half}\": permission denied")
-
-  // The same when only the name was hinted at.
-  e.waiting = []
-  let at = e.tree.folders.keys()[1]
-  e.dirty[at] = Dirty(names: {"a.txt": true})
-  e.settle()
-  assert_eq(helping.told(e, top), [])
-  assert_eq(e.waiting[0].problems[0].error.message, "could not look at \"{half}/a.txt\": permission denied")
   fs.set_permissions(half, "755")
-  system.close(e.tree.key)
+  w.close()
 }
 
 // ================================================================ what the system answers

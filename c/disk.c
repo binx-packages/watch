@@ -143,10 +143,37 @@ static binx_result failed(int code) {
     return binx_give(out, 2);
 }
 
+/* For the tests: what is at paths that start like this can't be looked at (1), listed
+   (2) or both (3), and the letter says why. Everything else goes on as it is. */
+static struct {
+    char *path;
+    int64_t what;
+    char letter;
+} pretended;
+
+void watch_pretend(binx_text path, int64_t what, int64_t letter) {
+    free(pretended.path);
+    pretended.path = what ? path_of(path.data, path.len) : NULL;
+    pretended.what = what;
+    pretended.letter = (char)letter;
+}
+
+static bool is_pretended(const char *path, int64_t what) {
+    return pretended.path && (pretended.what & what) &&
+           !strncmp(path, pretended.path, strlen(pretended.path));
+}
+
+static binx_result pretend(char *path) {
+    char out[2] = {'-', pretended.letter};
+    free(path);
+    return binx_give(out, 2);
+}
+
 /* What is at `path`: `+` and its facts, or `-` and why not. */
 binx_result watch_look(binx_text path, bool follow) {
     char *p = path_of(path.data, path.len);
     if (!p) return failed(errno);
+    if (is_pretended(p, 1)) return pretend(p);
     facts f;
     bool there = facts_of(AT_FDCWD, p, follow, &f);
     int code = errno;
@@ -180,6 +207,7 @@ static int by_name(const void *a, const void *b) {
 binx_result watch_list(binx_text path, bool follow) {
     char *p = path_of(path.data, path.len);
     if (!p) return failed(errno);
+    if (is_pretended(p, 2)) return pretend(p);
     int fd = open(p, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     int code = errno;
     free(p);
