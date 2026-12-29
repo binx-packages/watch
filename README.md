@@ -1,6 +1,6 @@
 # watch
 
-Tells your program when files change, and gives the lines of a file as it grows, for [BinX](https://binx-lang.org). In Go this is `fsnotify` and `nxadm/tail`, in Rust `notify` with its debouncer. PHP has `inotify_init` for Linux; in a Laravel project the same work is done by what runs behind `npm run dev` and `queue:listen`.
+Tells your program when files change, and gives the lines of a file as it grows, for [BinX](https://binx-lang.org). It's what a program needs to restart itself, or to rebuild a page, the moment you save.
 
 ```binx
 import watch
