@@ -301,33 +301,39 @@ With [fsnotify](https://github.com/fsnotify/fsnotify) 1.10.1 and [tail](https://
 
 ## Speed
 
-The best of three rounds on 2026-12-28, with the programs taking turns, of BinX, Go 1.25 and Rust 1.100. The Mac is an Apple M1 that was doing other work (load 2 to 4); Linux is a container on it (ARM, load under 1). The large tree has 20,000 files in 1,000 folders. `bench/run.py` repeats it.
+Measured on 2026-12-29, with BinX, Go 1.25 (`fsnotify`) and Rust 1.100 (`notify` 9) taking turns: the best of 21 starts, and of three rounds for the rest. The Mac is an Apple M1 with little else to do; Linux is a container on it (ARM). The tree has 20,000 files in 1,000 folders. `bench/run.py` repeats it.
+
+There are two jobs. **Light** says which files change: `light()`, fsnotify, and notify by itself. **Normal** also follows what is renamed, and for that it learns at its start what is there: this package without `light()`, and notify with its `notify-debouncer-full`. Go's fsnotify has no such thing.
 
 | On a Mac | watch | fsnotify | notify |
 |---|---|---|---|
-| To start on the large tree | 76 ms | 669 ms | **2 ms** |
-| Most memory with it | 17 MB | 21 MB | **5 MB** |
-| One change is seen, `quiet(0)` | 11 ms | **0.2 ms** | 11 ms |
-| One change is told after 50 ms of quiet | **64 ms** | | 69 ms |
-| 5,000 new files, until each is told | 405 ms | 433 ms | **362 ms** |
-| CPU for an hour of nothing | 0.2 s | **0.00 s** | **0.00 s** |
+| Light: to start | 2.9 ms | 527 ms | **1.6 ms** |
+| Light: most memory | 9 MB | 22 MB | **5 MB** |
+| Normal: to start | **17 ms** | | 71 ms |
+| Normal: most memory | 14 MB | | **12 MB** |
+| One change is seen, `quiet(0)` | 13 ms | **0.5 ms** | 13 ms |
+| One change is told after 50 ms of quiet | 69 ms | | **67 ms** |
+| 5,000 new files, until each is told | 412 ms | 448 ms | **386 ms** |
+| CPU for an hour of nothing | 0.06 s | **0.00 s** | **0.00 s** |
 
 | On Linux | watch | fsnotify | notify |
 |---|---|---|---|
-| To start on the large tree | 23 ms | 12 ms | **11 ms** |
-| Most memory with it | 9 MB | 6 MB | **3 MB** |
-| One change is seen, `quiet(0)` | 0.06 ms | **0.02 ms** | **0.02 ms** |
-| One change is told after 50 ms of quiet | **53 ms** | | 56 ms |
-| 5,000 new files, until each is told | 53 ms | 55 ms | **44 ms** |
-| CPU for an hour of nothing | 0.2 s | **0.00 s** | **0.00 s** |
+| Light: to start | **5.6 ms** | 11.6 ms | 9.9 ms |
+| Light: most memory | **2.5 MB** | 5.9 MB | 3.1 MB |
+| Normal: to start | 11.1 ms | | **9.8 ms** |
+| Normal: most memory | 4.5 MB | | **2.8 MB** |
+| One change is seen, `quiet(0)` | 0.18 ms | **0.10 ms** | **0.10 ms** |
+| One change is told after 50 ms of quiet | **52 ms** | | 59 ms |
+| 5,000 new files, until each is told | 79 ms | 90 ms | **77 ms** |
+| CPU for an hour of nothing | 0.1 s | **0.00 s** | **0.00 s** |
 
 | Following a file: 500,000 lines, 35 MB | watch | nxadm/tail |
 |---|---|---|
-| CPU on a Mac | **326 ms** | 1,144 ms |
-| CPU on Linux | **333 ms** | 374 ms |
+| CPU on a Mac | **322 ms** | 1,127 ms |
+| CPU on Linux | **302 ms** | 369 ms |
 | Most memory | **3 to 4 MB** | 8 to 10 MB |
 
-Said plainly: notify starts sooner and takes less memory. It doesn't look at what is there, and this package does: the size and date before a change, the renames and the look after a full queue come from that. The part of a second that an hour of nothing takes is mostly BinX itself, whose cores look around now and then; it isn't the same each time (0.1 to 0.7 s). A program built with `--unchecked` gave the same numbers, give or take what the machine was doing.
+Said plainly: `light()` starts first on Linux and a millisecond after notify on a Mac. The normal mode starts four times sooner than notify's on a Mac, and just after it on Linux. notify takes less memory, except beside `light()` on Linux. The part of a second that an hour of nothing takes is BinX itself, whose cores look around now and then. A program built with `--unchecked` gave nearly the same numbers: the time goes to the system.
 
 ## How it works
 
