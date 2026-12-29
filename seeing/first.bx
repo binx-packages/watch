@@ -1,0 +1,159 @@
+/*
+  first: names that are met for the first time, with `light()`. A part of `Tree`
+  (seeing/tree.bx).
+
+  A light watch reads no files when it starts. It knows of folders, or on a Mac not
+  even of those: there the system tells about a whole tree from its top. So when a
+  name comes up that isn't known, nobody can say how it was before. What the system
+  said, and the dates of what is there now, tell what happened to it. From then on
+  the name is known, and compared like any other.
+*/
+
+import places.disk
+import places.system
+import seeing.listing
+import seeing.looking.{Dirty}
+import seeing.tree.{Folder, Item, Pair, Tree, place}
+
+extend Tree {
+  // Whether something came after the watch began. `flags`: what the system said.
+  private fn is_new(self, root: Int, facts: String, flags: Int) -> Bool {
+    if flags & system.TOUCHED == 0 {
+      return flags & (system.MADE | system.MOVED_TO) != 0
+    }
+
+    // A Mac also says that a file was made when that was a while ago. The dates know
+    // better, but not those of a file that was moved here.
+    let begun = self.roots[root].begun_ns
+    if disk.number(facts, disk.MADE_AT, 11) >= begun {
+      return true
+    }
+    let moved = flags & (system.MADE | system.RENAMED) != 0 and disk.number(facts, disk.TOUCHED, 11) >= begun
+    moved and (disk.is_folder(facts) or disk.number(facts, disk.CHANGED, 11) < begun)
+  }
+
+  // On a Mac: gets to know the folders on the way to a name. One that is new isn't
+  // passed: all of it is read when its turn comes.
+  var fn reach(self, at: String, path: String) {
+    let parts = path.split("/")
+    var here = at
+    for i in 0..parts.len() - 1 {
+      let below = disk.join(here, parts[i])
+      if not self.folders.has(below) {
+        let f = self.folder(here)
+        if not f.few or self.leaves_out(f, parts[i], true) {
+          return
+        }
+        let its = disk.join(f.path, parts[i])
+        let facts = disk.look(its, false).facts
+        let flags = (self.hinted[below] ?? 0) | system.TOUCHED
+        if facts == "" or not disk.is_folder(facts) or self.is_new(f.root, facts, flags) {
+          return
+        }
+        var new = Folder(f.root, its, f.inside, facts, 0, base: f.levels, few: true)
+        new.levels = self.own_rules(new, "")
+        self.folders[below] = new
+        if self.known(here, parts[i]) == "" {
+          self.names++
+          self.note(here, parts[i], facts)
+        }
+      }
+      here = below
+    }
+  }
+
+  // A name that isn't known: `now` are its facts, "" when nothing is there.
+  var fn meet(self, f: Folder, name: String, now: String) {
+    let path = disk.join(f.path, name)
+    let at = place(f.root, path)
+    let flags = self.hinted[at] ?? 0
+    if now == "" {
+      // Linux says when it came as well: then it came and went, and is no news.
+      let passed = flags & system.TOUCHED == 0 and flags & (system.MADE | system.MOVED_TO) != 0
+      if flags != 0 and not passed {
+        let facts = self.moved_facts(at, f.root)
+        let stub = (flags & system.IS_FOLDER != 0 ? "dn" : "fn") + "0".repeat(disk.FACTS - 2)
+        self.gone.push(Item(f.root, path, f.inside, facts == "" ? stub : facts, guessed: true))
+      }
+      return
+    }
+    self.note(place(f.root, f.path), name, now)
+    if self.is_new(f.root, now, flags) {
+      self.take(f, listing.Difference(listing.New, name, "", now), false)
+      return
+    }
+    self.names++
+    let begun = self.roots[f.root].begun_ns
+    let written = flags & system.WRITTEN != 0 or disk.number(now, disk.CHANGED, 11) >= begun
+    let touched = flags & system.DETAILS != 0 or disk.number(now, disk.TOUCHED, 11) >= begun
+    if disk.is_folder(now) ? touched and not written : touched or written {
+      self.changed.push(Pair(f.root, path, f.inside, "", now, written))
+    }
+  }
+
+  // Linux says which two names are one rename: what is behind the new name was behind
+  // the old one. "" when that isn't known.
+  private fn moved_facts(self, at: String, root: Int) -> String {
+    var to = self.moved_to[at] ?? ""
+    for _ in 0..100 {
+      let facts = to == "" ? "" : disk.look(to, self.set.follow).facts
+      if facts != "" {
+        return facts
+      }
+      to = self.moved_to[place(root, to)] ?? ""
+    }
+    ""
+  }
+
+  // The names to look at when all of a folder is asked for: those that are marked or
+  // known, and the folders that nobody told about.
+  var fn all_known(self, at: String, marked: Map[String, Bool]) -> Dirty {
+    self.tidy(at)
+    let f = self.folder(at)
+    var out = Dirty(false, marked)
+    for row in listing.rows(f.list) {
+      out.names[row.name] = true
+    }
+    if not self.roots[f.root].lazy {
+      let looked = disk.list(f.path, self.set.follow, true)
+      self.complain(f.path, "read the folder", looked.trouble)
+      for row in listing.rows(looked.facts) {
+        if not out.names.has(row.name) {
+          out.names[row.name] = true
+          self.hinted[disk.join(at, row.name)] = system.MADE | system.IS_FOLDER
+        }
+      }
+    }
+    out
+  }
+
+  // Another .gitignore. Nothing is said about names that count from now on, or don't
+  // any more: that is no change on the disk.
+  var fn other_rules_light(self, at: String) {
+    let f = self.folder(at)
+    if self.roots[f.root].lazy {
+      var below = self.folders.keys()
+      below.sort()
+      let within = at.ends_with("/") ? at : "{at}/"
+      for one in below {
+        if one == at or one.starts_with(within) {
+          var new = self.folder(one)
+          new.base = one == at ? f.base : self.folder(place(f.root, disk.folder_of(new.path))).levels
+          new.levels = self.own_rules(new, "")
+          self.folders[one] = new
+        }
+      }
+      return
+    }
+    let made = self.made
+    let gone = self.gone
+    let changed = self.changed
+    self.leave(at)
+    self.tells_new = false
+    self.enter(Folder(f.root, f.path, f.inside, f.facts, 0, base: f.base, few: true))
+    self.tells_new = true
+    self.made = made
+    self.gone = gone
+    self.changed = changed
+  }
+}

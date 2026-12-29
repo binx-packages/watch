@@ -127,7 +127,7 @@ fn test_a_folder_and_one_name_say_the_same() -> ! {
   fs.set_changed("{top}/text", time.from_unix(86_400))
   assert_eq(sh("ln \"$1/text\" \"$1/twin\" && mkfifo \"$1/pipe\"", top), 0)
   for follow in [false, true] {
-    let rows = listing.rows(disk.list(top, follow).facts)
+    let rows = listing.rows(disk.list(top, follow, false).facts)
     assert_eq(rows.len(), 10)
     for row in rows {
       assert_eq(row.facts, disk.look("{top}/{row.name}", follow).facts)
@@ -146,7 +146,7 @@ fn test_many_folders_at_once() -> ! {
   for what in [0, 4] {
     // The second time there is no memory for all of them together.
     disk.pretend(top, what, 109)
-    let all = disk.lists(paths, false)
+    let all = disk.lists(paths, false, false)
     assert_eq(all.len(), 101)
     assert_eq(all[0].trouble.is_gone(), true)
     for i in 0..100 {

@@ -21,9 +21,13 @@ let STEP_NS = 20_000_000
 extend Tree {
   // `trust`: each time the system says that a file was written, it's told, also when
   // it looks the same.
-  var fn look_at(self, at: String, dirty: Dirty, trust: Bool) {
+  var fn look_at(self, at: String, marked: Dirty, trust: Bool) {
     if not self.folders.has(at) {
       return
+    }
+    var dirty = marked
+    if dirty.all and self.folder(at).few {
+      dirty = self.all_known(at, marked.names)
     }
     if dirty.all {
       self.tidy(at)
@@ -32,8 +36,9 @@ extend Tree {
     var new = f
     new.looked_ns = time.now().ns
     var found: List[Difference] = []
+    var differs: Map[String, Bool] = {}
     if dirty.all {
-      let looked = disk.list(f.path, self.set.follow)
+      let looked = disk.list(f.path, self.set.follow, false)
       self.complain(f.path, "read the folder", looked.trouble)
       if looked.trouble.letter == 0 {
         new.list = self.chosen(f, looked.facts)
@@ -54,13 +59,19 @@ extend Tree {
         if now != "" and self.leaves_out(f, name, disk.is_folder(now)) {
           now = ""
         }
+        if was == "" and f.few {
+          differs[name] = true
+          if now != "" or looked.facts == "" {
+            self.meet(f, name, now)
+          }
+          continue
+        }
         if was != now {
           found.push(Difference(side(was, now), name, was, now))
           self.note(at, name, now)
         }
       }
     }
-    var differs: Map[String, Bool] = {}
     for d in found {
       differs[d.name] = true
     }
@@ -68,11 +79,11 @@ extend Tree {
     for d in found {
       self.take(f, d, self.written.has(place(f.root, disk.join(f.path, d.name))))
     }
-    if self.set.choice.gitignore {
-      for d in found {
-        if d.name == ".gitignore" {
-          self.other_rules(at)
-        }
+    if self.set.choice.gitignore and differs.has(".gitignore") {
+      if f.few {
+        self.other_rules_light(at)
+      } else {
+        self.other_rules(at)
       }
     }
   }
@@ -144,7 +155,7 @@ extend Tree {
   }
 
   // One difference: what it means for what is known.
-  private var fn take(self, f: Folder, d: Difference, written: Bool) {
+  var fn take(self, f: Folder, d: Difference, written: Bool) {
     let path = disk.join(f.path, d.name)
     let at = place(f.root, path)
     if d.was != "" and d.now != "" and d.was.byte(0) == d.now.byte(0) {

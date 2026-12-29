@@ -1,0 +1,450 @@
+/*
+  light_test: a watch that reads no files when it starts. What it tells of a name it
+  never met comes from what the system says and from the dates of the file.
+*/
+
+import fs
+import helping
+import math
+import os
+import places.disk
+import places.system
+import seeing.tree
+import time
+import watch
+import watching.running.{Engine}
+
+// A project as it was a while ago: what is made now is older than the watch.
+fn project(what: List[String]) -> String! {
+  let top = helping.folder()
+  helping.make(top, what)
+  time.sleep(60)
+  top
+}
+
+fn is_mac() -> Bool {
+  os.system() == "macos"
+}
+
+fn size(info: watch.Info?) -> Int {
+  match info {
+    some(i) -> i.size
+    none -> -1
+  }
+}
+
+fn test_hot_reload() -> ! {
+  let top = project(["src/app.js=1", "src/parts/menu.js=1", "node_modules/left/index.js=1", "old.js=1"])
+  let w = watch.tree(top).light().ignore(["node_modules"]).start()
+  fs.write("{top}/src/parts/menu.js", "22")
+  assert_eq(helping.until(w, top, ["written: src/parts/menu.js"]), ["written: src/parts/menu.js"])
+
+  // Now it's known, and compared like any other.
+  fs.write("{top}/src/parts/menu.js", "333")
+  let batch = helping.next(w)
+  assert_eq(helping.texts(top, batch.changes), ["written: src/parts/menu.js"])
+  assert_eq(size(batch.changes[0].before), 2)
+  assert_eq(size(batch.changes[0].now), 3)
+
+  // What is ignored says nothing, and neither do the folders on the way.
+  helping.make(top, ["node_modules/left/index.js=2", "node_modules/new/a.js=1", "src/new.js=1"])
+  assert_eq(helping.until(w, top, ["made: src/new.js"]), ["made: src/new.js"])
+  fs.remove("{top}/old.js")
+  assert_eq(helping.until(w, top, ["removed: old.js"]), ["removed: old.js"])
+  fs.remove("{top}/src/new.js")
+  assert_eq(helping.until(w, top, ["removed: src/new.js"]), ["removed: src/new.js"])
+  w.close()
+}
+
+fn test_the_first_time_nobody_knows_what_was_there() -> ! {
+  let top = project(["a.txt=1", "b.txt=1"])
+  let w = watch.tree(top).light().start()
+  fs.append("{top}/a.txt", "2")
+  let first = helping.next(w).changes[0]
+  assert_eq(first.kind, "written")
+  assert_eq(first.before, none)
+  assert_eq(size(first.now), 2)
+  fs.remove("{top}/b.txt")
+  let second = helping.next(w).changes[0]
+  assert_eq(second.text().replace(top, ""), "removed: /b.txt")
+  assert_eq(second.is_file(), true)
+  assert_eq(second.before, none)
+  assert_eq(second.now, none)
+  w.close()
+}
+
+fn test_an_editor_that_replaces_the_file() -> ! {
+  let top = project(["src/app.js=1"])
+  let w = watch.tree(top).light().start()
+  for i in 0..3 {
+    fs.write("{top}/src/app.js~", "new {i}")
+    fs.rename("{top}/src/app.js~", "{top}/src/app.js")
+    let batch = helping.next(w)
+    assert(batch.paths().contains("{top}/src/app.js"), batch.paths().join(", "))
+  }
+  w.close()
+}
+
+fn test_a_rename() -> ! {
+  let top = project(["src/a.js=1", "src/b/c.js=1"])
+  let w = watch.tree(top).light().start()
+  fs.rename("{top}/src/a.js", "{top}/src/b/z.js")
+  if is_mac() {
+    let told = helping.until(w, top, ["removed: src/a.js", "made: src/b/z.js"])
+    assert_eq(told.len(), 2)
+  } else {
+    let batch = helping.next(w)
+    assert_eq(helping.texts(top, batch.changes), ["renamed: src/a.js -> src/b/z.js"])
+    assert_eq(batch.changes[0].before, none)
+  }
+
+  // It's known by now, so it's one rename on a Mac too.
+  fs.rename("{top}/src/b/z.js", "{top}/y.js")
+  assert_eq(helping.until(w, top, ["renamed: src/b/z.js -> y.js"]).len(), 1)
+  w.close()
+}
+
+fn test_permissions() -> ! {
+  let top = project(["a.sh=1", "in/b.sh=1"])
+  let w = watch.tree(top).light().start()
+  fs.set_permissions("{top}/in/b.sh", "755")
+
+  // A Mac goes on saying for a while that a file was made. Then it's told as that:
+  // rather too much than nothing.
+  let told = helping.texts(top, helping.next(w).changes)
+  assert(told == ["permissions: in/b.sh"] or (is_mac() and told == ["made: in/b.sh"]), told.join(", "))
+  fs.set_permissions("{top}/in", "700")
+  assert_eq(helping.until(w, top, ["permissions: in"]), ["permissions: in"])
+  w.close()
+}
+
+// A folder that is new is read as a whole, so nothing in it is missed.
+fn test_new_folders() -> ! {
+  let top = project(["src/old.js=1"])
+  let away = project(["lib/one.js=1", "lib/deep/two.js=1"])
+  let w = watch.tree(top).light().start()
+  helping.make(top, ["src/new/deep/a.js=1", "src/new/b.js=1"])
+  let made = ["made: src/new", "made: src/new/b.js", "made: src/new/deep", "made: src/new/deep/a.js"]
+  var told = helping.until(w, top, made)
+  told.sort()
+  assert_eq(told, made)
+
+  // Also one that was made long ago, and is moved here.
+  fs.rename("{away}/lib", "{top}/lib")
+  fs.write("{top}/lib/deep/three.js", "1")
+  let moved = ["made: lib", "made: lib/deep", "made: lib/deep/three.js", "made: lib/deep/two.js", "made: lib/one.js"]
+  told = helping.until(w, top, moved)
+  told.sort()
+  assert_eq(told, moved)
+
+  fs.write("{top}/lib/deep/two.js", "22")
+  assert_eq(helping.until(w, top, ["written: lib/deep/two.js"]), ["written: lib/deep/two.js"])
+  w.close()
+}
+
+fn test_a_folder_that_goes() -> ! {
+  let top = project(["dist/a.js=1", "dist/deep/b.js=1", "kept.js=1"])
+  let w = watch.tree(top).light().start()
+  fs.remove_all("{top}/dist")
+  let told = helping.until(w, top, ["removed: dist"])
+  assert_eq(told.contains("removed: kept.js"), false)
+  helping.make(top, ["dist/a.js=2"])
+  let _ = helping.until(w, top, ["made: dist", "made: dist/a.js"])
+  w.close()
+}
+
+fn test_another_gitignore() -> ! {
+  let top = project([".git/", ".gitignore=*.log\nout/\n", "a.js=1", "b.log=1", "out/c.js=1", "in/d.js=1", "in/e.tmp=1"])
+  let w = watch.tree(top).light().gitignore().start()
+  helping.make(top, ["b.log=2", "out/c.js=2", "in/d.js=2"])
+  assert_eq(helping.until(w, top, ["written: in/d.js"]), ["written: in/d.js"])
+
+  // From now on out/ counts and *.tmp doesn't, and that by itself is no news.
+  fs.write("{top}/.gitignore", "*.tmp\n")
+  assert_eq(helping.until(w, top, ["written: .gitignore"]), ["written: .gitignore"])
+  helping.make(top, ["in/e.tmp=2", "out/c.js=3"])
+  assert_eq(helping.until(w, top, ["written: out/c.js"]), ["written: out/c.js"])
+  helping.make(top, ["b.log=3"])
+  assert_eq(helping.until(w, top, ["written: b.log"]), ["written: b.log"])
+  w.close()
+}
+
+fn test_links_that_are_followed() -> ! {
+  let away = project(["real/a.js=1"])
+  let top = project(["src/b.js=1"])
+  fs.link("{away}/real", "{top}/src/way")
+  time.sleep(60)
+  let w = watch.tree(top).light().follow_links().start()
+  fs.write("{away}/real/a.js", "2")
+  assert_eq(helping.until(w, top, ["written: src/way/a.js"]), ["written: src/way/a.js"])
+  w.close()
+}
+
+fn test_many_at_once() -> ! {
+  var all: List[String] = []
+  for i in 0..300 {
+    all.push("many/{i}.js=1")
+  }
+  let top = project(all)
+  let w = watch.tree(top).light().start()
+  var wanted: List[String] = []
+  for i in 0..300 {
+    fs.write("{top}/many/{i}.js", "22")
+    wanted.push("written: many/{i}.js")
+  }
+  assert_eq(helping.until(w, top, wanted).len() >= 300, true)
+  w.close()
+}
+
+// Each change by itself.
+fn test_without_waiting() -> ! {
+  let top = project(["src/a.js=1", "src/b.js=1"])
+  let w = watch.tree(top).light().quiet(0).start()
+  fs.write("{top}/src/a.js", "2")
+  let _ = helping.until(w, top, ["written: src/a.js"])
+  fs.remove("{top}/src/b.js")
+  let _ = helping.until(w, top, ["removed: src/b.js"])
+  helping.make(top, ["src/c.js=1"])
+  let _ = helping.until(w, top, ["made: src/c.js"])
+  w.close()
+}
+
+// A look at everything finds what is different in what it knows, and new folders. A
+// file that it never met can't be missed: `lost` says that something may have been.
+fn test_a_look_at_everything() -> ! {
+  let top = project(["src/a.js=1", "src/b.js=1"])
+  let w = helping.calm(top).light().start()
+  assert_eq(helping.after_look(w, top), [])
+  fs.write("{top}/src/a.js", "22")
+  let _ = helping.after_look(w, top)
+  w.close()
+
+  var e = helping.engine(helping.calm(top).light())
+  let source = e.tree.sources.keys()[0]
+  system.pretend(e.tree.key, system.Hint(source, system.LOST | system.ITSELF, 0, ""))
+  e.listen()
+  e.settle()
+  assert_eq(e.waiting[0].lost, true)
+  assert_eq(helping.told(e, top), [])
+  system.close(e.tree.key)
+}
+
+// Where the system tells nothing, everything is read after all.
+fn test_a_folder_that_is_compared() -> ! {
+  let top = project(["src/a.js=1"])
+  var e = helping.engine(helping.calm(top).light())
+  e.tree.set.compare = 1
+  e.tree.tells_new = false
+  e.tree.add(1, "{top}/src", true)
+  e.tree.tells_new = true
+  assert_eq(e.tree.known(tree.place(1, "{top}/src"), "a.js") != "", true)
+
+  // Also one folder in a tree that is told about otherwise.
+  let facts = disk.look("{top}/src", false).facts
+  e.tree.enter(tree.Folder(0, "{top}/src", top.len() + 1, facts, 0, base: [], few: true))
+  let at = tree.place(0, "{top}/src")
+  assert_eq(e.tree.known(at, "a.js") != "", true)
+  assert_eq(e.tree.folder(at).few, false)
+  system.close(e.tree.key)
+}
+
+// ================================================================ either system, on both
+
+// The first of the folders that are listened to, as one that `system` tells about.
+fn say(e: Engine, what: Int, pair: Int, path: String) {
+  let source = e.tree.sources.keys().first() ?? panic("nothing is listened to")
+  system.pretend(e.tree.key, system.Hint(source, what, pair, path))
+}
+
+fn started(top: String, how: watch.Watching, from_top: Bool) -> Engine! {
+  var e = helping.engine(how)?
+  e.tree.remove(0)
+  e.tree.set.from_top = from_top
+  e.tree.tells_new = false
+  e.tree.add(0, top, true)
+  e.tree.tells_new = true
+  time.sleep(100)
+  let _ = system.hints(e.tree.key)
+  e
+}
+
+fn test_as_linux_says_it() -> ! {
+  let top = project([".git/", ".gitignore=*.log", "a.js=1", "in/b.js=1", "in/deep/c.js=1"])
+  var e = started(top, helping.calm(top).light().gitignore(), false)
+  assert_eq(e.tree.known(tree.place(0, "{top}/in"), "deep") != "", true)
+  assert_eq(e.tree.known(tree.place(0, "{top}/in"), "b.js"), "")
+
+  // Renamed twice, then one that came and went, and one that only went.
+  fs.rename("{top}/a.js", "{top}/z.js")
+  time.sleep(50)
+  let _ = system.hints(e.tree.key)
+  say(e, system.MOVED_FROM, 7, "a.js")
+  say(e, system.MOVED_TO, 7, "y.js")
+  say(e, system.MOVED_FROM, 8, "y.js")
+  say(e, system.MOVED_TO, 8, "z.js")
+  say(e, system.MADE, 0, "passing.tmp")
+  say(e, system.GONE, 0, "passing.tmp")
+  say(e, system.GONE, 0, "went.js")
+  e.listen()
+  e.settle()
+  assert_eq(helping.told(e, top), ["renamed: a.js -> z.js", "removed: went.js"])
+
+  // Other rules: what counts from now on is no news.
+  fs.write("{top}/.gitignore", "in/")
+  time.sleep(50)
+  let _ = system.hints(e.tree.key)
+  say(e, system.WRITTEN, 0, ".gitignore")
+  e.waiting = []
+  e.listen()
+  e.settle()
+  assert_eq(helping.told(e, top), ["written: .gitignore"])
+  assert_eq(e.tree.folders.len(), 1)
+  system.close(e.tree.key)
+}
+
+fn test_as_a_mac_says_it() -> ! {
+  let top = project([".git/", ".gitignore=*.log", "a.js=1", "in/b.js=1", "in/deep/c.js=1", "in/deep/d.log=1"])
+  var e = started(top, helping.calm(top).light().gitignore(), true)
+  assert_eq(e.tree.folders.len(), 1)
+  fs.write("{top}/in/deep/c.js", "2")
+  fs.write("{top}/in/deep/d.log", "2")
+  time.sleep(100)
+  let _ = system.hints(e.tree.key)
+  say(e, system.TOUCHED, 0, "in/deep/c.js")
+  say(e, system.TOUCHED, 0, "in/deep/d.log")
+  say(e, system.TOUCHED, 0, "in/b.js")
+  say(e, system.TOUCHED | system.GONE, 0, "in/went.js")
+  e.listen()
+  e.settle()
+  assert_eq(helping.told(e, top), ["written: in/deep/c.js", "removed: in/went.js"])
+  assert_eq(e.tree.folders.len(), 3)
+
+  // One that is new is told with all in it, and one that is ignored not at all.
+  helping.make(top, ["fresh/f.js=1", "x.log/g.js=1"])
+  time.sleep(100)
+  let _ = system.hints(e.tree.key)
+  say(e, system.TOUCHED, 0, "fresh/f.js")
+  say(e, system.TOUCHED, 0, "x.log/g.js")
+  e.waiting = []
+  e.listen()
+  e.settle()
+  assert_eq(helping.told(e, top), ["made: fresh", "made: fresh/f.js"])
+  fs.remove_all("{top}/fresh")
+  time.sleep(50)
+  let _ = system.hints(e.tree.key)
+  say(e, system.TOUCHED | system.IS_FOLDER, 0, "fresh")
+  e.waiting = []
+  e.listen()
+  e.settle()
+  assert_eq(helping.told(e, top), ["removed: fresh/f.js", "removed: fresh"])
+
+  // The folders that are known by now get the new rules too.
+  fs.write("{top}/.gitignore", "*.js")
+  fs.write("{top}/in/deep/d.log", "3")
+  time.sleep(100)
+  let _ = system.hints(e.tree.key)
+  say(e, system.TOUCHED, 0, ".gitignore")
+  e.waiting = []
+  e.listen()
+  e.settle()
+  assert_eq(helping.told(e, top), ["written: .gitignore"])
+  say(e, system.TOUCHED, 0, "in/deep/d.log")
+  say(e, system.TOUCHED, 0, "in/deep/c.js")
+  e.waiting = []
+  e.listen()
+  e.settle()
+  assert_eq(helping.told(e, top), ["written: in/deep/d.log"])
+  system.close(e.tree.key)
+}
+
+fn test_a_folder_that_nobody_told_about() -> ! {
+  let top = project(["in/a.js=1"])
+  for from_top in [false, true] {
+    var e = started(top, helping.calm(top).light(), from_top)
+    helping.make(top, ["new{from_top}/b.js=1"])
+    time.sleep(100)
+    let _ = system.hints(e.tree.key)
+    e.mark_all()
+    e.settle()
+
+    // On a Mac there is no list of folders either: `lost` is what says it.
+    assert_eq(helping.told(e, top), from_top ? [] : ["made: newfalse", "made: newfalse/b.js"])
+    system.close(e.tree.key)
+  }
+}
+
+// ================================================================ by chance
+
+// Whatever happens: what was told is what is on the disk.
+fn test_nothing_is_missed() -> ! {
+  var start: List[String] = []
+  for i in 0..60 {
+    start.push("{i % 6}/{i / 6 % 4}/{i}.js=1")
+  }
+  let top = project(start)
+  let w = helping.calm(top).light().start()
+  var there: Map[String, Bool] = {} // of each file that came up
+  var told: Map[String, Bool] = {}
+  for round in 0..25 {
+    for _ in 0..8 {
+      let folder = "{math.random_int(0, 5)}/{math.random_int(0, 3)}"
+      let path = "{top}/{folder}/{math.random_int(0, 59)}.js"
+      let other = "{top}/{math.random_int(0, 5)}/{math.random_int(0, 3)}/{math.random_int(0, 59)}.js"
+      match math.random_int(0, 3) {
+        0 -> fs.remove(path) catch _ {}
+        1 -> if path == other {
+          continue
+        } else if fs.exists(path) {
+          fs.rename(path, other)
+          there[other] = true
+        }
+        _ -> fs.write(path, "round {round} {math.random_int(0, 1_000_000)}")
+      }
+      there[path] = true
+    }
+    for path in there.keys() {
+      there[path] = fs.exists(path)
+    }
+
+    // A Mac tells a little later.
+    let end = time.now_ms() + helping.PATIENCE
+    var wrong = "?"
+    while wrong != "" and time.now_ms() < end {
+      time.sleep(5)
+      w.look()
+      while true {
+        match w.next_within(0) {
+          Message(batch) -> {
+            // The old name of a rename may be taken again in the same batch.
+            for c in batch.changes {
+              if c.old_path != "" {
+                told[c.old_path] = false
+              }
+            }
+            for c in batch.changes {
+              told[c.path] = c.kind != "removed"
+            }
+          }
+          TimedOut, Closed -> break
+        }
+      }
+      wrong = ""
+      for path in there.keys() {
+        let here = there[path] ?? false
+        if (told[path] ?? false) != here {
+          wrong = "{path}: there {here}"
+        }
+      }
+    }
+    assert_eq(wrong, "")
+  }
+  w.close()
+}
+
+fn test_what_does_not_go_with_it() -> ! {
+  let top = helping.folder()
+  let why = "light() reads no files at the start, and existing(), contents() and Polling need them"
+  for how in [watch.tree(top).existing(), watch.tree(top).contents(), watch.tree(top).by("polling")] {
+    assert_eq(helping.why(how.light().start()), why)
+  }
+}

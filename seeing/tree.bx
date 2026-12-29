@@ -15,6 +15,7 @@ import glob.{Level}
 import places.disk
 import places.system
 import seeing.choice.{Above, Choice}
+import seeing.first
 import seeing.listing
 import seeing.looking
 import seeing.loose.{Loose}
@@ -27,6 +28,8 @@ type Root {
   facts: String = ""  // "" while it isn't there
   above: Above = Above()
   gone_for_good: Bool = false // nobody watches it any more
+  lazy: Bool = false          // light, on a Mac: folders are known when their turn comes
+  begun_ns: Int = 0           // light: what is older was there before
 }
 
 type Folder {
@@ -39,6 +42,7 @@ type Folder {
   base: List[Level]        // the rules of .gitignore that come from above
   levels: List[Level] = [] // and with its own
   looked_ns: Int = 0
+  few: Bool = false        // light: `list` has the folders, and the names that came up
 }
 
 // Something that was found.
@@ -47,9 +51,10 @@ type Item {
   path: String
   inside: Int
   facts: String
+  guessed: Bool = false // nobody had looked at it before
 }
 
-// The same name, twice.
+// The same name, twice. `was` is "" when it was there and nobody had looked.
 type Pair {
   root: Int
   path: String
@@ -75,6 +80,8 @@ type Settings {
   compare: Int            // 0: where the system can't tell; 1: always; -1: never
   contents: Bool          // what is in a file counts, and not its dates
   most: Int               // names
+  light: Bool             // see seeing/first.bx
+  from_top: Bool          // the system tells about a whole tree at once, as a Mac does
 }
 
 // How many folders are read at once.
@@ -108,6 +115,12 @@ type Tree {
   unused: List[Int] = []     // sources that no folder has now
   compared: Map[String, Bool] = {} // folders without a source
   told_disks: Map[String, Bool] = {}
+
+  // Light, until the next look: what the system said of each name, and where a name
+  // went, on Linux.
+  hinted: Map[String, Int] = {}
+  leaving: Map[Int, String] = {}
+  moved_to: Map[String, String] = {}
 
   // Whether each name that is found goes in `made`. At the start nobody asks for them.
   tells_new: Bool = true
@@ -194,14 +207,30 @@ type Tree {
     if self.tells_new {
       self.made.push(Item(i, root.path, 0, looked.facts))
     }
-    self.enter(Folder(
+    var top = Folder(
       i,
       root.path,
       disk.join(root.path, "x").len() - 1,
       looked.facts,
       0,
       base: self.roots[i].above.levels
-    ))
+    )
+
+    // One that comes back later is read as a whole: all in it is new.
+    let told = self.is_told(top)
+    top.few = self.set.light and told and not self.tells_new
+    self.roots[i].begun_ns = time.now().ns - looking.STEP_NS
+    if top.few and not self.set.follow and self.set.from_top {
+      self.listen(top, true, root.deep)
+      top.source = self.listened
+      if top.source > 0 {
+        self.roots[i].lazy = true
+        top.levels = self.own_rules(top, "")
+        self.folders[place(i, root.path)] = top
+        return
+      }
+    }
+    self.enter(top)
   }
 
   // Whether the system doesn't tell all there is to know: a folder that can't be
@@ -245,7 +274,7 @@ type Tree {
         now[i].source = self.listened
         now[i].looked_ns = time.now().ns
       }
-      let found = disk.lists(paths, self.set.follow)
+      let found = disk.lists(paths, self.set.follow, first.few)
       for i in 0..now.len() {
         for one in self.take_in(now[i], found[i]) {
           waiting.push(one)
@@ -258,8 +287,14 @@ type Tree {
   }
 
   // What was read of a folder, and the folders in it that come next.
-  private var fn take_in(self, folder: Folder, looked: disk.Looked) -> List[Folder] {
+  private var fn take_in(self, folder: Folder, read: disk.Looked) -> List[Folder] {
     var f = folder
+    var looked = read
+    if f.few and f.source < 0 {
+      // Nobody will tell about it, so it's compared, and that takes all of it.
+      f.few = false
+      looked = disk.list(f.path, self.set.follow, false)
+    }
     self.complain(f.path, "read the folder", looked.trouble)
     f.levels = self.own_rules(f, looked.facts)
     f.list = self.chosen(f, looked.facts)
@@ -285,7 +320,7 @@ type Tree {
     if self.roots[f.root].deep {
       for row in inside.folders {
         if not self.is_above(f, row.facts) {
-          next.push(Folder(f.root, disk.join(f.path, row.name), f.inside, row.facts, 0, base: f.levels))
+          next.push(Folder(f.root, disk.join(f.path, row.name), f.inside, row.facts, 0, base: f.levels, few: folder.few))
         }
       }
     }
@@ -369,9 +404,9 @@ type Tree {
   }
 
   // Its own .gitignore comes after the rules from above.
-  private fn own_rules(self, f: Folder, list: String) -> List[Level] {
+  fn own_rules(self, f: Folder, list: String) -> List[Level] {
     let set = self.set.choice
-    if not set.gitignore or listing.facts_of(list, ".gitignore") == "" {
+    if not set.gitignore or (not f.few and listing.facts_of(list, ".gitignore") == "") {
       return f.base
     }
     let above = self.roots[f.root].above

@@ -235,10 +235,16 @@ type Engine {
     let each = self.how.quiet_ms == 0
     let folders = self.dirty
     self.dirty = {}
-    for at in folders.keys() {
+    var places = folders.keys()
+    if self.how.is_light {
+      // A folder that is new is read as a whole, before a name in it has its turn.
+      places.sort()
+    }
+    for at in places {
       self.tree.look_at(at, folders[at] ?? Dirty(), each)
     }
     self.tree.written = {}
+    self.tree.hinted = {}
     let roots = self.dirty_roots.keys()
     self.dirty_roots = {}
     for i in roots {
@@ -314,6 +320,8 @@ type Engine {
     self.access = []
     self.accessed = {}
     self.lost = false
+    self.tree.leaving = {}
+    self.tree.moved_to = {}
     self.tree.troubles = []
     self.tree.refused = 0
     self.singles.troubles = []
@@ -403,7 +411,7 @@ fn begin_with(how: Watching, number: shared.Number, opened: system.Opened) -> En
     how,
     Telling(chosen, how.kinds_told, how.whole, how.test),
     number,
-    Tree(opened.key, Settings(chosen, how.links, compare, how.compares_contents, how.most_names)),
+    Tree(opened.key, Settings(chosen, how.links, compare, how.compares_contents, how.most_names, how.is_light, os.system() == "macos")),
     Singles(opened.key, compare, how.compares_contents),
     began: time.now()
   )

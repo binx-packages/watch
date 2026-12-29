@@ -21,8 +21,8 @@
 import time
 
 extern fn watch_look(path: String, follow: Bool) -> String
-extern fn watch_list(path: String, follow: Bool) -> String
-extern fn watch_lists(paths: String, follow: Bool) -> String
+extern fn watch_list(path: String, follow: Bool, folders: Bool) -> String
+extern fn watch_lists(paths: String, follow: Bool, folders: Bool) -> String
 extern fn watch_pretend(path: String, what: Int, letter: Int)
 extern fn watch_link(path: String) -> String
 extern fn watch_real(path: String) -> String
@@ -195,22 +195,23 @@ fn look(path: String, follow: Bool) -> Looked {
   read_answer(watch_look(path, follow))
 }
 
-// What a folder holds, as one text.
-fn list(path: String, follow: Bool) -> Looked {
-  read_answer(watch_list(path, follow))
+// What a folder holds, as one text. `folders`: only the folders in it, and then the
+// files aren't even asked about.
+fn list(path: String, follow: Bool, folders: Bool) -> Looked {
+  read_answer(watch_list(path, follow, folders))
 }
 
 // The same of several folders, which the C asks for at the same time.
-fn lists(paths: List[String], follow: Bool) -> List[Looked] {
+fn lists(paths: List[String], follow: Bool, folders: Bool) -> List[Looked] {
   if paths.len() == 1 {
-    return [list(paths[0], follow)]
+    return [list(paths[0], follow, folders)]
   }
-  let all = watch_lists(paths.join("\0/"), follow)
+  let all = watch_lists(paths.join("\0/"), follow, folders)
   if all == "-m" {
     // Together they take more memory than there is: one by one, then.
     var each: List[Looked] = []
     for path in paths {
-      each.push(list(path, follow))
+      each.push(list(path, follow, folders))
     }
     return each
   }

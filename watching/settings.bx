@@ -37,6 +37,7 @@ type Watching {
   from_start: Bool = false
   may_be_missing: Bool = false
   test: (fn(Change) -> Bool)? = none
+  is_light: Bool = false
   quiet_ms: Int = 50
   most_ms: Int = 1_000
   tick_ms: Int = 20
@@ -143,6 +144,14 @@ type Watching {
     w
   }
 
+  // Reads no files at the start, so that it takes a moment also with a hundred
+  // thousand of them: for a program that only has to know that something changed.
+  fn light(self) -> Watching {
+    var w = self
+    w.is_light = true
+    w
+  }
+
   // Doesn't fail when a folder isn't there: it's told when it comes.
   fn missing(self) -> Watching {
     var w = self
@@ -231,6 +240,9 @@ type Watching {
     }
     if self.quiet_ms < 0 or self.every_ms < 0 {
       return Invalid("quiet() and every() take 0 or more milliseconds")
+    }
+    if self.is_light and (self.from_start or self.compares_contents or self.who == Polling) {
+      return Invalid("light() reads no files at the start, and existing(), contents() and Polling need them")
     }
     if self.places.len() == 0 {
       return Invalid("there is nothing to watch: name a folder or a file")

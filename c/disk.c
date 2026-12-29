@@ -148,7 +148,8 @@ static binx_result failed(int code) {
 }
 
 /* For the tests: what is at paths that start like this can't be looked at (1), listed
-   (2) or both (3), and the letter says why. 4: no memory for several at once. Everything else goes on as it is. */
+   (2) or both (3), and the letter says why. 4: no memory for several
+   at once. Everything else goes on as it is. */
 static struct {
     char *path;
     int64_t what;
@@ -208,6 +209,7 @@ typedef struct {
     size_t count, room;
     line *lines;
     size_t lines_room;
+    bool folders; /* only these are kept */
 } holding;
 
 static void let_go(holding *h) {
@@ -217,6 +219,7 @@ static void let_go(holding *h) {
 }
 
 static void hold(holding *h, const char *name, const facts *f) {
+    if (h->folders && f->kind != 'd') return;
     if (h->count == h->room) {
         size_t room = h->room * 2 + 64;
         row *more = realloc(h->rows, room * sizeof *more);
@@ -268,9 +271,10 @@ static int read_names(holding *h, int fd, bool follow) {
         if (got < 0) return errno;
         for (long at = 0; at < got;) {
             const kernel_name *e = (const void *)(part + at);
+            at += e->length;
+            if (h->folders && e->kind != DT_DIR && e->kind != DT_UNKNOWN && !(follow && e->kind == DT_LNK)) continue;
             int why = hold_one(h, fd, e->name, follow);
             if (why) code = why;
-            at += e->length;
         }
     }
     return code;
@@ -351,6 +355,7 @@ static int read_many(holding *h, int fd, bool follow) {
             TAKE(ATTR_CMN_FILEID, number);
 #undef TAKE
             if (!(given.commonattr & ATTR_CMN_NAME)) continue;
+            if (h->folders && type == VREG) continue;
             const char *n = name_at + name.attr_dataoffset;
             bool whole = !trouble && (given.commonattr & all) == all && (given.fileattr & ATTR_FILE_DATALENGTH);
             if (!whole || type != VREG || flags & UF_COMPRESSED) {
@@ -448,7 +453,7 @@ typedef struct {
     const char *paths;
     asked *all;
     size_t count;
-    bool follow;
+    bool follow, folders;
     text out[HANDS];
     atomic_size_t next;
     atomic_int hands;
@@ -458,7 +463,7 @@ static void *hand(void *arg) {
     work *w = arg;
     int me = atomic_fetch_add(&w->hands, 1);
     text out = {0};
-    holding h = {0};
+    holding h = {.folders = w->folders};
     size_t i;
     while ((i = atomic_fetch_add(&w->next, 1)) < w->count) {
         asked *a = &w->all[i];
@@ -474,10 +479,10 @@ static void *hand(void *arg) {
 
 /* `paths` has a `\0/` between two of them. For each, in the same order: how long its
    answer is, in 8 letters, and the answer. */
-binx_result watch_lists(binx_text paths, bool follow) {
+binx_result watch_lists(binx_text paths, bool follow, bool folders) {
     size_t count = 1;
     for (size_t i = 0; i + 1 < paths.len; i++) count += !paths.data[i] && paths.data[i + 1] == '/';
-    work w = {.paths = paths.data, .count = count, .follow = follow, .all = calloc(count, sizeof(asked))};
+    work w = {.paths = paths.data, .count = count, .follow = follow, .folders = folders, .all = calloc(count, sizeof(asked))};
     text all = {.full = !w.all || pretended.what & 4};
     if (!all.full) {
         size_t from = 0, at = 0;
@@ -514,9 +519,9 @@ binx_result watch_lists(binx_text paths, bool follow) {
     return answer(&all);
 }
 
-binx_result watch_list(binx_text path, bool follow) {
+binx_result watch_list(binx_text path, bool follow, bool folders) {
     text one = {0};
-    holding h = {0};
+    holding h = {.folders = folders};
     list_to(&one, &h, path.data, path.len, follow);
     let_go(&h);
     return answer(&one);
