@@ -274,34 +274,33 @@ With [fsnotify](https://github.com/fsnotify/fsnotify) 1.10.1 and [tail](https://
 
 ## Speed
 
-The best of three rounds, with the programs taking turns, of BinX, Go 1.25 and Rust 1.100. The Mac is an Apple M1 that was doing other work (load 3 to 13); Linux is a container on it (ARM, load under 2). The large tree has 20,000 files in 1,000 folders. `bench/run.py` repeats it.
+The best of three rounds on 2026-12-28, with the programs taking turns, of BinX, Go 1.25 and Rust 1.100. The Mac is an Apple M1 that was doing other work (load 2 to 4); Linux is a container on it (ARM, load under 1). The large tree has 20,000 files in 1,000 folders. `bench/run.py` repeats it.
 
 | On a Mac | watch | fsnotify | notify |
 |---|---|---|---|
-| To start on the large tree | 75 ms | 596 ms | **2 ms** |
+| To start on the large tree | 76 ms | 669 ms | **2 ms** |
 | Most memory with it | 17 MB | 21 MB | **5 MB** |
-| One change is seen, `quiet(0).tick(1)` | 12 ms | **0.1 ms** | 11 ms |
-| One change is told after 50 ms of quiet | 75 ms | | **66 ms** |
-| 5,000 new files, until each is told | 440 ms | 396 ms | **307 ms** |
-| CPU for an hour of nothing | 7 to 10 s | 0 to 3 s | **0 s** |
+| One change is seen, `quiet(0)` | 11 ms | **0.2 ms** | 11 ms |
+| One change is told after 50 ms of quiet | **64 ms** | | 69 ms |
+| 5,000 new files, until each is told | 405 ms | 433 ms | **362 ms** |
+| CPU for an hour of nothing | 0.2 s | **0.00 s** | **0.00 s** |
 
 | On Linux | watch | fsnotify | notify |
 |---|---|---|---|
-| To start on the large tree | 20 ms | 12 ms | **10 ms** |
+| To start on the large tree | 23 ms | 12 ms | **11 ms** |
 | Most memory with it | 9 MB | 6 MB | **3 MB** |
-| One change is seen, `quiet(0).tick(1)` | 3 ms | **0.1 ms** | **0.1 ms** |
-| One change is told after 50 ms of quiet | 73 ms | | **57 ms** |
-| 5,000 new files, until each is told | 68 ms | 56 ms | **44 ms** |
-| CPU for an hour of nothing | 9 to 10 s | 0 s | **0 s** |
+| One change is seen, `quiet(0)` | 0.06 ms | **0.02 ms** | **0.02 ms** |
+| One change is told after 50 ms of quiet | **53 ms** | | 56 ms |
+| 5,000 new files, until each is told | 53 ms | 55 ms | **44 ms** |
+| CPU for an hour of nothing | 0.2 s | **0.00 s** | **0.00 s** |
 
 | Following a file: 500,000 lines, 35 MB | watch | nxadm/tail |
 |---|---|---|
-| CPU on a Mac | **529 ms** | 1,046 ms |
-| CPU on Linux | **339 ms** | 358 ms |
+| CPU on a Mac | **326 ms** | 1,144 ms |
+| CPU on Linux | **333 ms** | 374 ms |
 | Most memory | **3 to 4 MB** | 8 to 10 MB |
 
-Said plainly: the others are faster where the system wakes them. BinX can't wait for a system's file yet, so a process looks every 20 ms, and that costs about 0.3% of one core for as long as the program runs. A longer `tick` saves little: most of it is what a BinX process takes to sleep and wake at all. In exchange for the time to start, this package knows what was there: that's what the size and date before a change, the renames and the look after a full queue come from. A program built with `--unchecked` gave the same numbers, give or take what the machine was doing.
-
+Said plainly: notify starts sooner and takes less memory. It doesn't look at what is there, and this package does: the size and date before a change, the renames and the look after a full queue come from that. The part of a second that an hour of nothing takes is mostly BinX itself, whose cores look around now and then; it isn't the same each time (0.1 to 0.7 s). A program built with `--unchecked` gave the same numbers, give or take what the machine was doing.
 
 ## How it works
 
