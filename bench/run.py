@@ -16,6 +16,13 @@ ROUNDS = 3
 ONLY_IDLE = "idle" in sys.argv
 SETTLED = 12  # seconds after which a program does only what it always does
 
+# Two jobs. "light": say which files change. "full": also follow what is renamed, for
+# which a program learns at its start what is there. fsnotify has only the first.
+JOBS = {
+    "light": {"binx": "light", "tuned": "light", "go": "idle", "rust": "idle"},
+    "full": {"binx": "idle", "tuned": "idle", "rust": "idle-joined"},
+}
+
 
 def build(to):
     binx = os.environ.get("BINX", "binx")
@@ -113,15 +120,17 @@ with tempfile.TemporaryDirectory() as folder:
                 if who != "go":
                     lines, _, _ = measure(programs / who, "joined", top, file)
                     note(f"told after 50 ms of quiet, ms ({size})", who, statistics.median(map(int, lines[1:])) / 1000)
-                lines, _, memory = measure(programs / who, "idle", top, 1)
-                note(f"to start, ms ({size})", who, int(lines[0].split()[1]) / 1000)
-                note(f"most memory, MB ({size})", who, memory)
+                for job, modes in JOBS.items():
+                    if who in modes:
+                        lines, _, memory = measure(programs / who, modes[who], top, 1)
+                        note(f"{job}: to start, ms ({size})", who, int(lines[0].split()[1]) / 1000)
+                        note(f"{job}: most memory, MB ({size})", who, memory)
         # An hour of nothing. All at the same time, since they do nothing.
-        modes = [(who, "idle") for who in names] + [("rust", "idle-joined")]
-        with concurrent.futures.ThreadPoolExecutor(len(modes)) as pool:
-            hours = list(pool.map(lambda of: idle_hour(programs / of[0], of[1], top), modes))
-        for (who, mode), used in zip(modes, hours):
-            note(f"CPU of an idle hour, s ({size}{', joined' if mode == 'idle-joined' else ''})", who, used)
+        every = [(job, who, mode) for job, modes in JOBS.items() for who, mode in modes.items()]
+        with concurrent.futures.ThreadPoolExecutor(len(every)) as pool:
+            hours = list(pool.map(lambda of: idle_hour(programs / of[1], of[2], top), every))
+        for (job, who, _), used in zip(every, hours):
+            note(f"{job}: CPU of an idle hour, s ({size})", who, used)
     for _ in range(0 if ONLY_IDLE else ROUNDS):
         for who in names:
             empty = pathlib.Path(tempfile.mkdtemp(dir=folder))
