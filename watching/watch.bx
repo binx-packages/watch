@@ -53,7 +53,8 @@ type Watch {
   }
 
   // Looks at everything now, without waiting for the system. When it's done, what it
-  // found is among the batches.
+  // found is among the batches: at once when `buffer` has room for it, and otherwise a
+  // moment after those before it are read.
   fn look(self) -> ! {
     let _ = self.ask(running.Look)
   }

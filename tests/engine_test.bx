@@ -7,6 +7,7 @@ import helping
 import os
 import places.disk.{Trouble}
 import places.system.{Hint}
+import seeing.looking.{Dirty}
 import seeing.tree.{Folder}
 import shared
 import time
@@ -391,4 +392,97 @@ fn test_a_system_that_does_not_begin() -> ! {
   fs.append("{top}/a", "1")
   e.compare()
   assert_eq(helping.told(e, top), ["written: a"])
+}
+
+// ================================================================ met twice in one look
+
+fn look_at_all(e: Engine, path: String) -> Engine {
+  var out = e
+  out.tree.look_at("0:{path}", Dirty(true), false)
+  out
+}
+
+// A folder is new and is read, and by the time that its own turn comes something in it
+// went again: a program that only listens would have kept a file that isn't there.
+fn test_what_came_and_went_in_one_look() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a/old=1", "b=22"])
+  var e = helping.engine(helping.calm(top))
+  fs.rename("{top}/a", "{top}/away")
+  helping.make(top, ["a/z=1"])
+  e = look_at_all(e, top)
+  fs.remove("{top}/a/z")
+  fs.rename("{top}/b", "{top}/a/b")
+  e = look_at_all(e, "{top}/a")
+  e = look_at_all(e, top)
+  e.settle()
+  assert_eq(helping.told(e, top), [
+    "renamed: b -> a/b", "made: away", "renamed: a/old -> away/old"
+  ])
+  system.close(e.tree.key)
+}
+
+// And the other way round: away and back, it's still there.
+fn test_what_went_and_came_in_one_look() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a/same=1", "a/longer=1", "a/other=1"])
+  var e = helping.engine(helping.calm(top))
+  fs.rename("{top}/a", "{top}/b")
+  e = look_at_all(e, top)
+  fs.append("{top}/b/longer", "234")
+  fs.remove("{top}/b/other")
+  fs.rename("{top}/b", "{top}/a")
+  helping.make(top, ["a/other=5"])
+  e = look_at_all(e, top)
+  e.settle()
+  assert_eq(helping.told(e, top), ["removed: a/other", "written: a/longer", "made: a/other"])
+  system.close(e.tree.key)
+}
+
+// It came from another place and was written: it's told as it is now.
+fn test_what_came_and_grew_in_one_look() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a=1", "in/"])
+  var e = helping.engine(helping.calm(top))
+  fs.rename("{top}/a", "{top}/in/b")
+  helping.make(top, ["in/new=1"])
+  e = look_at_all(e, "{top}/in")
+  fs.append("{top}/in/b", "234")
+  fs.append("{top}/in/new", "2")
+  e = look_at_all(e, "{top}/in")
+  e = look_at_all(e, top)
+  e.settle()
+  assert_eq(helping.told(e, top), ["renamed: a -> in/b", "written: in/b", "made: in/new"])
+  for c in e.waiting[0].changes {
+    let size = (c.now ?? panic("it's there")).size
+    assert_eq(size, c.path.ends_with("new") ? 2 : 4)
+  }
+  system.close(e.tree.key)
+}
+
+// Written, and then gone: only that it went.
+fn test_what_was_written_and_went_in_one_look() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["a=1", "b=1"])
+  var e = helping.engine(helping.calm(top))
+  fs.append("{top}/a", "2")
+  e = look_at_all(e, top)
+  fs.remove("{top}/a")
+  e = look_at_all(e, top)
+  e.settle()
+  assert_eq(helping.told(e, top), ["removed: a"])
+  system.close(e.tree.key)
+}
+
+fn test_a_root_that_went_and_came_in_one_look() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["in/a=1"])
+  var e = helping.engine(helping.calm("{top}/in"))
+  fs.rename("{top}/in", "{top}/out")
+  e.tree.check(0)
+  fs.rename("{top}/out", "{top}/in")
+  e.tree.check(0)
+  e.settle()
+  assert_eq(helping.told(e, top), [])
+  system.close(e.tree.key)
 }

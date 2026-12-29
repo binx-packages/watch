@@ -158,7 +158,7 @@ A file is told when it was written to, and it may not be whole yet. For a progra
 | `add_tree(path)`, `add_folder(path)`, `add_file(path)` | Watches one more |
 | `remove(path)` | Stops watching one, written as it was given. `NotFound` when it isn't one |
 | `watched()` | Each one with its `path`, `reach`, `is_there`, and `compared`: whether some of it is compared because the system tells nothing about it |
-| `look()` | Looks at everything now. When it returns, what it found is among the batches |
+| `look()` | Looks at everything now. When it returns, what it found is among the batches, if `buffer` had room; otherwise it follows as you read |
 | `close()` | Stops. Batches that nobody took can still be read |
 
 A watch can be given to other processes: they all ask the same one. When batches aren't taken, 16 wait, and after that changes are joined until there is room. Memory doesn't grow with a slow reader.

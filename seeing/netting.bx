@@ -1,0 +1,118 @@
+/*
+  netting: one look can meet a name more than once. A new folder is read, and a
+  moment later, when its turn comes, a file in it has gone again, or has grown. What
+  is told is what was there before the look and what is there after it, so each name
+  that was met twice is reduced to that. A part of `Tree` (seeing/tree.bx).
+*/
+
+import places.disk
+import seeing.tree.{Item, Pair, Tree, place}
+
+// What was found about one name.
+private type Met {
+  first: Item         // as it was before
+  made: Int = 0
+  gone: Int = 0
+  changed: Bool = false
+  written: Bool = false
+}
+
+extend Tree {
+  // Leaves in `made`, `gone` and `changed` each name once.
+  var fn net(self) {
+    if self.gone.len() + self.changed.len() == 0 {
+      return
+    }
+    var met: Map[String, Met] = {}
+    for item in self.gone {
+      let at = place(item.root, item.path)
+      var m = met[at] ?? Met(item)
+      m.gone++
+      met[at] = m
+    }
+    for pair in self.changed {
+      let at = place(pair.root, pair.path)
+      var m = met[at] ?? Met(Item(pair.root, pair.path, pair.inside, pair.was))
+      m.changed = true
+      m.written = m.written or pair.written
+      met[at] = m
+    }
+    for item in self.made {
+      let at = place(item.root, item.path)
+      match met[at] {
+        some(m) -> {
+          var more = m
+          more.made++
+          met[at] = more
+        }
+        none -> {}
+      }
+    }
+    var twice: Map[String, Met] = {}
+    for at in met.keys() {
+      match met[at] {
+        some(m) -> if m.made + m.gone > (m.changed ? 0 : 1) {
+          twice[at] = m
+        }
+        none -> {}
+      }
+    }
+    if twice.len() > 0 {
+      self.reduce(twice)
+    }
+  }
+
+  private var fn reduce(self, twice: Map[String, Met]) {
+    var made: List[Item] = []
+    var gone: List[Item] = []
+    var changed: List[Pair] = []
+    for item in self.made {
+      if not twice.has(place(item.root, item.path)) {
+        made.push(item)
+      }
+    }
+    for item in self.gone {
+      if not twice.has(place(item.root, item.path)) {
+        gone.push(item)
+      }
+    }
+    for pair in self.changed {
+      if not twice.has(place(pair.root, pair.path)) {
+        changed.push(pair)
+      }
+    }
+    for at in twice.keys() {
+      let m = twice[at] ?? panic("watch: a name that wasn't met")
+      let item = m.first
+      let now = self.now(item)
+
+      // It comes and goes in turns, so these say how it began.
+      let was = m.made > m.gone or (m.made == m.gone and now == "") ? "" : item.facts
+      if was != "" and now != "" and disk.same_thing(was, now) {
+        if was != now or m.written {
+          changed.push(Pair(item.root, item.path, item.inside, was, now, m.written))
+        }
+        continue
+      }
+      if was != "" {
+        gone.push(item)
+      }
+      if now != "" {
+        made.push(Item(item.root, item.path, item.inside, now))
+      }
+    }
+    self.made = made
+    self.gone = gone
+    self.changed = changed
+  }
+
+  // What is known of it after the look, "" when it isn't there.
+  private fn now(self, item: Item) -> String {
+    let root = self.roots[item.root]
+    if item.path == root.path {
+      return root.facts
+    }
+    let above = place(item.root, disk.folder_of(item.path))
+    self.folders.has(above) ? self.known(above, item.path.slice(disk.name_at(item.path), item.path.len())) : ""
+  }
+}

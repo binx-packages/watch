@@ -113,7 +113,8 @@ fn round(how: Watching, top: String, changes: Int) -> ! {
   for _ in 0..25 {
     change_something(top)
   }
-  let w = how.start()
+  // Room for every batch: read all that waits, and it's all that was told.
+  let w = how.buffer(1_000).start()
   var model = on_disk(top, "", {})
   for n in 0..changes {
     change_something(top)
