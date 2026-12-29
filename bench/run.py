@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""The same work with this package, Go and Rust, taking turns: run.py [IDLE_SECONDS] [idle]
+"""The same work with this package, Go and Rust, taking turns: run.py [IDLE_SECONDS] [idle|starts]
 
-With `idle`, only the hours of nothing.
+With `idle`, only the hours of nothing; with `starts`, only how long they take to start.
 
 Builds the programs (or takes them from the folder in WATCH_BENCH_BIN), makes a tree of
 10 files, one of 20,000 files in 1,000 folders and a log of 500,000 lines in a
@@ -13,8 +13,17 @@ import concurrent.futures, ctypes, os, pathlib, re, statistics, subprocess, sys,
 HERE = pathlib.Path(__file__).resolve().parent
 IDLE = int(sys.argv[1]) if len(sys.argv) > 1 else 40
 ROUNDS = 3
+STARTS = 21  # a start is short, and the system's own work disturbs it: many turns
 ONLY_IDLE = "idle" in sys.argv
+ONLY_STARTS = "starts" in sys.argv
 SETTLED = 12  # seconds after which a program does only what it always does
+
+# Two jobs. "light": say which files change. "full": also follow what is renamed, for
+# which a program learns at its start what is there. fsnotify has only the first.
+JOBS = {
+    "light": {"binx": "light", "tuned": "light", "go": "idle", "rust": "idle"},
+    "full": {"binx": "idle", "tuned": "idle", "rust": "idle-joined"},
+}
 
 
 def build(to):
@@ -106,23 +115,32 @@ with tempfile.TemporaryDirectory() as folder:
 
     for size, top in trees.items():
         file = top / "1/1.txt"
-        for _ in range(0 if ONLY_IDLE else ROUNDS):
+        for _ in range(0 if ONLY_IDLE or ONLY_STARTS else ROUNDS):
             for who in names:
                 lines, _, _ = measure(programs / who, "each", top, file)
                 note(f"a change is seen, ms ({size})", who, statistics.median(map(int, lines[1:])) / 1000)
                 if who != "go":
                     lines, _, _ = measure(programs / who, "joined", top, file)
                     note(f"told after 50 ms of quiet, ms ({size})", who, statistics.median(map(int, lines[1:])) / 1000)
-                lines, _, memory = measure(programs / who, "idle", top, 1)
-                note(f"to start, ms ({size})", who, int(lines[0].split()[1]) / 1000)
-                note(f"most memory, MB ({size})", who, memory)
+                for job, modes in JOBS.items():
+                    if who in modes:
+                        _, _, memory = measure(programs / who, modes[who], top, 1)
+                        note(f"{job}: most memory, MB ({size})", who, memory)
+        # The starts, in turns, and each turn begins with another program.
+        starts = [(job, who, mode) for job, modes in JOBS.items() for who, mode in modes.items()]
+        for turn in range(0 if ONLY_IDLE else STARTS):
+            for job, who, mode in starts[turn % len(starts):] + starts[:turn % len(starts)]:
+                lines, _, _ = measure(programs / who, mode, top, 0)
+                note(f"{job}: to start, ms ({size})", who, int(lines[0].split()[1]) / 1000)
+        if ONLY_STARTS:
+            continue
         # An hour of nothing. All at the same time, since they do nothing.
-        modes = [(who, "idle") for who in names] + [("rust", "idle-joined")]
-        with concurrent.futures.ThreadPoolExecutor(len(modes)) as pool:
-            hours = list(pool.map(lambda of: idle_hour(programs / of[0], of[1], top), modes))
-        for (who, mode), used in zip(modes, hours):
-            note(f"CPU of an idle hour, s ({size}{', joined' if mode == 'idle-joined' else ''})", who, used)
-    for _ in range(0 if ONLY_IDLE else ROUNDS):
+        every = [(job, who, mode) for job, modes in JOBS.items() for who, mode in modes.items()]
+        with concurrent.futures.ThreadPoolExecutor(len(every)) as pool:
+            hours = list(pool.map(lambda of: idle_hour(programs / of[1], of[2], top), every))
+        for (job, who, _), used in zip(every, hours):
+            note(f"{job}: CPU of an idle hour, s ({size})", who, used)
+    for _ in range(0 if ONLY_IDLE or ONLY_STARTS else ROUNDS):
         for who in names:
             empty = pathlib.Path(tempfile.mkdtemp(dir=folder))
             lines, _, _ = measure(programs / who, "burst", empty, 5000)
