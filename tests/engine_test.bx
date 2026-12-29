@@ -394,6 +394,47 @@ fn test_a_system_that_does_not_begin() -> ! {
   assert_eq(helping.told(e, top), ["written: a"])
 }
 
+// ================================================================ who wakes it
+
+// With `"c": "isolated"` there is nothing to sleep on: then it asks every tick.
+fn test_without_a_bell_it_asks() -> ! {
+  for with_bell in [true, false] {
+    let top = helping.folder()
+    let asks: Channel[Ask] = channel()
+    let batches: Channel[watch.Batch] = channel(16)
+    spawn take_turns(top, with_bell, asks, batches)
+    let begun: Channel[Answer!] = channel(1)
+    asks.send(Ask(running.What, begun))
+    let _ = begun.receive()
+    fs.write("{top}/a.txt", "1")
+    match batches.receive_within(helping.PATIENCE) {
+      Message(batch) -> assert_eq(helping.texts(top, batch.changes)[0], "made: a.txt")
+      TimedOut, Closed -> panic("nobody saw it")
+    }
+    let answer: Channel[Answer!] = channel(1)
+    asks.send(Ask(running.Close, answer))
+    let _ = answer.receive()
+  }
+}
+
+fn take_turns(top: String, with_bell: Bool, asks: Channel[Ask], batches: Channel[watch.Batch]) -> ! {
+  var e = helping.engine(watch.tree(top).quiet(30))
+  let none_here: os.Descriptor! = Invalid("a program of its own")
+  e.wait_for(with_bell ? system.bell(e.tree.key) : none_here, asks, batches)
+  assert_eq(e.rings, with_bell)
+  system.close(e.tree.key)
+}
+
+// Nothing happens: it sleeps until the next look at what the system doesn't tell.
+fn test_with_a_bell_it_sleeps() -> ! {
+  let top = helping.folder()
+  var e = helping.engine(watch.tree(top).every(0))
+  assert_eq(e.pause(), 20)
+  e.rings = true
+  assert_eq(e.pause(), 60_000)
+  system.close(e.tree.key)
+}
+
 // ================================================================ met twice in one look
 
 fn look_at_all(e: Engine, path: String) -> Engine {

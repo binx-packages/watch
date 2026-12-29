@@ -219,7 +219,7 @@ Of a watch, with what counts when you say nothing:
 | `missing()` | off | A folder that isn't there is no failure: it's told when it comes |
 | `quiet(ms)` | 50 | Tells once nothing has changed for so long. 0: each change by itself |
 | `at_latest(ms)` | 1,000 | But never later than this after the first |
-| `tick(ms)` | 20 | How often the system is asked |
+| `tick(ms)` | 20 | How often the system is asked, where it can't wake the program (`"c": "isolated"`) |
 | `by(...)` | `"automatic"` | Who says that something changed: `"system"` alone, or `"polling"`: comparing alone |
 | `every(ms)` | 1,000 | How often to compare, where the system tells nothing. 0: only when you call `look()` |
 | `contents()` | off | A file is written when its bytes are other ones, whatever its dates say. Reads every file |
@@ -309,12 +309,12 @@ What the system says (inotify on Linux, FSEvents on a Mac) is only taken as a hi
 
 A rename is a name that went and one that came with the same thing behind it: the same number on the disk, made at the same moment.
 
-Calls to C never wait. A process of BinX asks every 20 ms, and that is the cost of doing nothing.
+Calls to C never wait. A process of BinX sleeps until the system has said something, so doing nothing costs nearly nothing. Where the package's C runs in a program of its own (`"c": "isolated"` in your `binx.json`) there is nothing to sleep on, and the process asks every tick instead.
 
 ## Limits
 
 - **Linux and macOS.** BinX has no Windows yet.
-- **A change is seen up to a tick (20 ms) later** than by a program that the system wakes. `quiet(0).tick(1)` makes that one millisecond, and costs more CPU.
+- **With `"c": "isolated"`** a change is seen up to a tick (20 ms) later, and the asking costs some CPU for as long as the program runs. `tick(1)` makes that one millisecond, and costs more.
 - **A Mac doesn't tell everything about files of other users**: for those, `by("polling")`.
 - **On a Mac** the system doesn't say who opened, read or closed a file, so those four kinds never come. With `quiet(0)` it may join what happened to one file within a few milliseconds.
 - **On Linux each folder takes one of the watches of its user** (`fs.inotify.max_user_watches`), and about 1 KB of the system's memory. When they run out, the message says what to do. A tree isn't told from its top there, and `fanotify`, which could, is for administrators.

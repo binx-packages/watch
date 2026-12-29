@@ -5,7 +5,8 @@
   A watch is a number that BinX chooses. It has sources: on Linux one for each
   folder, on a Mac one for each folder that was asked for, with all that is in it.
   What the system says waits here as hints until `watch_hints` takes them. No call
-  waits for anything: BinX sleeps in between.
+  waits for anything: a process of BinX sleeps until the system says something about
+  the descriptor that `watch_bell` gives.
 
   A hint: the source (11 letters), what happened (3), the number that joins the two
   halves of a rename (6), the path inside the source, a 0 and a `/`.
@@ -68,9 +69,15 @@ typedef struct watch {
     source *sources;
     int64_t last;
     int fd;
+    int bell[2]; /* on a Mac: a pipe with something in it when there are hints */
+    bool rung;
 } watch;
 
 static watch *watches; /* one call at a time: see binx.json */
+
+#ifdef __APPLE__
+static void ring(watch *w);
+#endif
 
 static watch *watch_of(int64_t key) {
     for (watch *w = watches; w; w = w->next) {
@@ -90,6 +97,9 @@ static void hint(watch *w, int64_t id, int what, uint32_t pair, const char *path
         text_name(&w->hints, path, len);
         text_add(&w->hints, "\0/", 2);
     }
+#ifdef __APPLE__
+    ring(w);
+#endif
     pthread_mutex_unlock(&w->lock);
 }
 
@@ -98,6 +108,14 @@ static void hint(watch *w, int64_t id, int what, uint32_t pair, const char *path
 #ifdef __linux__
 
 #include <sys/inotify.h>
+
+static int bell_of(watch *w) {
+    return w->fd;
+}
+
+static void hush(watch *w) {
+    (void)w;
+}
 
 static int64_t begin(watch *w) {
     w->fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
@@ -250,9 +268,30 @@ static void tell(ref stream, void *info, size_t count, void *paths, const uint32
     }
 }
 
+static int bell_of(watch *w) {
+    return w->bell[0];
+}
+
+/* With the lock, both. */
+static void ring(watch *w) {
+    if (!w->rung) w->rung = write(w->bell[1], "", 1) == 1;
+}
+
+static void hush(watch *w) {
+    char some[8];
+    while (w->rung && read(w->bell[0], some, sizeof some) > 0) {
+    }
+    w->rung = false;
+}
+
 static int64_t begin(watch *w) {
-    (void)w;
-    return ready() ? 0 : -'s';
+    if (!ready()) return -'s';
+    if (pipe(w->bell) != 0) return -letter_of(errno);
+    for (int i = 0; i < 2; i++) {
+        fcntl(w->bell[i], F_SETFL, O_NONBLOCK);
+        fcntl(w->bell[i], F_SETFD, FD_CLOEXEC);
+    }
+    return 0;
 }
 
 static void nothing(void *unused) {
@@ -275,6 +314,8 @@ static void end(watch *w) {
         w->sources = s->next;
         forget(s);
     }
+    close(w->bell[0]);
+    close(w->bell[1]);
 }
 
 static int64_t add(watch *w, const char *path, bool top, bool flat) {
@@ -398,6 +439,12 @@ void watch_drop(int64_t key, int64_t id) {
     if (w) drop(w, id);
 }
 
+/* The descriptor that has something to read when the system said something, or -1. */
+int64_t watch_bell(int64_t key) {
+    watch *w = watch_of(key);
+    return w ? bell_of(w) : -1;
+}
+
 /* What was said since the last time: `+` or, when some of it was lost, `!`, then the
    hints. `-c` when there is no such watch (any more). */
 binx_result watch_hints(int64_t key) {
@@ -405,6 +452,7 @@ binx_result watch_hints(int64_t key) {
     if (!w) return binx_give("-c", 2);
     collect(w);
     pthread_mutex_lock(&w->lock);
+    hush(w);
     text t = {0};
     bool lost = w->lost || w->hints.full;
     if (lost || w->hints.len > 1) {

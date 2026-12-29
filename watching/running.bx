@@ -1,6 +1,7 @@
 /*
-  running: the process that watches. Between two looks at what the system said it
-  sleeps, on the channel where the program's questions come in.
+  running: the process that watches. It sleeps on the channel where the program's
+  questions come in. A second process sleeps until the system says something, and rings
+  here. Where that isn't possible, this one wakes up every tick and asks.
 
     hints       what the system said, or that some of it was lost
     marks       which names to look at (seeing/looking.bx, seeing/single.bx)
@@ -11,6 +12,7 @@
 */
 
 import places.disk
+import os
 import places.system
 import process
 import seeing.choice
@@ -36,6 +38,7 @@ enum Question {
   What
   Look
   Close
+  Rings // the system said something: answered once it has been heard
 }
 
 type Ask {
@@ -78,6 +81,10 @@ type Engine {
   accessed: Map[String, Bool] = {}
   next_compare: Int = 0
 
+  // Whether the system rings, and who waits until it has been heard.
+  rings: Bool = false
+  rung: Channel[Answer!]? = none
+
   // Made, and not handed over yet.
   waiting: List[Batch] = []
 
@@ -91,6 +98,20 @@ type Engine {
   failure: Error? = none
 
   // ------------------------------------------------------------ the turns
+
+  // With a bell it sleeps until it rings, and without one it asks every tick.
+  var fn wait_for(self, bell: os.Descriptor!, asks: Channel[Ask], batches: Channel[Batch]) {
+    match bell {
+      ok(b) -> {
+        self.rings = true
+        let ringer = spawn ring(b, asks)
+        spawn process.follow(process.current(), ringer)
+        self.go(asks, batches)
+        b.close()
+      }
+      err(_) -> self.go(asks, batches)
+    }
+  }
 
   var fn go(self, asks: Channel[Ask], batches: Channel[Batch]) {
     while true {
@@ -113,6 +134,7 @@ type Engine {
     let each = self.how.quiet_ms == 0
     if self.tree.set.compare <= 0 and not (each and self.waiting.len() > 0) {
       self.listen()
+      self.hush()
     }
     if self.waiting.len() > 0 {
       return
@@ -125,6 +147,15 @@ type Engine {
       self.compare()
       self.next_compare = time.now_ms() + self.how.every_ms
     }
+  }
+
+  // The system may ring again.
+  var fn hush(self) {
+    match self.rung {
+      some(ringer) -> ringer.send(Answer())
+      none -> {}
+    }
+    self.rung = none
   }
 
   // When what is marked is told.
@@ -141,9 +172,14 @@ type Engine {
     }
     if self.tree.set.compare <= 0 {
       // Not a whole tick when the quiet is over before that.
-      let left = self.since < 0 ? self.how.tick_ms : self.due() - time.now_ms()
-      return left < 1 ? 1 : left < self.how.tick_ms ? left : self.how.tick_ms
+      let most = self.rings ? self.until_compare() : self.how.tick_ms
+      let left = self.since < 0 ? most : self.due() - time.now_ms()
+      return left < 1 ? 1 : left < most ? left : most
     }
+    self.until_compare()
+  }
+
+  private fn until_compare(self) -> Int {
     if self.how.every_ms == 0 {
       return 60_000
     }
@@ -289,11 +325,26 @@ fn run(how: Watching, number: shared.Number, asks: Channel[Ask], batches: Channe
     ok(first) -> {
       var e = first
       ready.send(Answer())
-      e.go(asks, batches)
+      e.wait_for(system.bell(e.tree.key), asks, batches)
     }
     err(e) -> {
       let failed: Answer! = e
       ready.send(failed)
+    }
+  }
+}
+
+// Rings each time the system has said something, and not again before that is heard:
+// until then there is something to read.
+private fn ring(bell: os.Descriptor, asks: Channel[Ask]) {
+  while bell.readable() {
+    let heard: Channel[Answer!] = channel(1)
+    asks.send(Ask(Rings, heard))
+    while bell.is_open() {
+      match heard.receive_within(PATIENCE) {
+        Message(_) -> break
+        TimedOut, Closed -> {}
+      }
     }
   }
 }

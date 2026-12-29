@@ -4,6 +4,7 @@
   at this name. What changed is found by looking (seeing/).
 */
 
+import os
 import places.disk.{Trouble}
 import time
 
@@ -11,6 +12,7 @@ extern fn watch_open(key: Int, wants: Int, room: Int) -> Int
 extern fn watch_close(key: Int)
 extern fn watch_folder(key: Int, path: String, top: Bool, flat: Bool) -> Int
 extern fn watch_drop(key: Int, id: Int)
+extern fn watch_bell(key: Int) -> Int
 extern fn watch_hints(key: Int) -> String
 extern fn watch_say(key: Int, id: Int, what: Int, pair: Int, path: String)
 
@@ -78,6 +80,12 @@ fn listen(key: Int, path: String, top: Bool, flat: Bool) -> Int {
 
 fn drop(key: Int, source: Int) {
   watch_drop(key, source)
+}
+
+// Has something to read when the system said something: `hints` takes it. It fails when
+// the C runs in a program of its own (`"c": "isolated"`): then there is only asking.
+fn bell(key: Int) -> os.Descriptor! {
+  os.descriptor(watch_bell(key))
 }
 
 fn hints(key: Int) -> Said {

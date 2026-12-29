@@ -109,6 +109,10 @@ extend Engine {
   }
 
   var fn answer(self, ask: Ask, batches: Channel[Batch]) {
+    if ask.question == running.Rings {
+      self.rung = ask.answer
+      return
+    }
     self.failure = none
     var watched: List[Watched] = []
     match ask.question {
@@ -123,7 +127,7 @@ extend Engine {
         self.mark_all()
         self.settle()
       }
-      Close -> {}
+      Close, Rings -> {}
     }
     // What a look found is there to be read by the time that the program goes on.
     self.hand_over(batches)
