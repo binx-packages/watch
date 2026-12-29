@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
-"""The same work with this package, Go and Rust, taking turns: run.py [IDLE_SECONDS]
+"""The same work with this package, Go and Rust, taking turns: run.py [IDLE_SECONDS] [idle]
+
+With `idle`, only the hours of nothing.
 
 Builds the programs (or takes them from the folder in WATCH_BENCH_BIN), makes a tree of
 10 files, one of 20,000 files in 1,000 folders and a log of 500,000 lines in a
 temporary folder, and prints tables. The CPU time and the memory are those that the
 system counts for each program from its start to its end. Needs 150 MB of the disk.
 """
-import os, pathlib, re, statistics, subprocess, sys, tempfile, time
+import concurrent.futures, os, pathlib, re, statistics, subprocess, sys, tempfile, time
 
 HERE = pathlib.Path(__file__).resolve().parent
-IDLE = int(sys.argv[1]) if len(sys.argv) > 1 else 20
+IDLE = int(sys.argv[1]) if len(sys.argv) > 1 else 40
 ROUNDS = 3
+ONLY_IDLE = "idle" in sys.argv
+SETTLED = 12  # seconds after which a program does only what it always does
 
 
 def build(to):
@@ -75,7 +79,7 @@ with tempfile.TemporaryDirectory() as folder:
 
     for size, top in trees.items():
         file = top / "1/1.txt"
-        for _ in range(ROUNDS):
+        for _ in range(0 if ONLY_IDLE else ROUNDS):
             for who in names:
                 lines, _, _ = measure(programs / who, "each", top, file)
                 note(f"a change is seen, ms ({size})", who, statistics.median(map(int, lines[1:])) / 1000)
@@ -85,14 +89,25 @@ with tempfile.TemporaryDirectory() as folder:
                 lines, _, memory = measure(programs / who, "idle", top, 1)
                 note(f"to start, ms ({size})", who, int(lines[0].split()[1]) / 1000)
                 note(f"most memory, MB ({size})", who, memory)
-        for who in names:
-            # Without what it takes to start.
-            for mode in ["idle"] if who != "rust" else ["idle", "idle-joined"]:
-                base = min(measure(programs / who, mode, top, 0)[1] for _ in range(5))
-                used = min(measure(programs / who, mode, top, IDLE)[1] for _ in range(2))
-                joined = ", joined" if mode == "idle-joined" else ""
-                note(f"CPU of an idle hour, s ({size}{joined})", who, max(used - base, 0) * 3600 / IDLE)
-    for _ in range(ROUNDS):
+        # An hour of nothing, without what it takes to start and to settle: that
+        # comes once, and would count for each part of the hour. All at the same
+        # time, since they do nothing. (Not Go's: on a Mac it opens every file, and
+        # several of them take all that the system has.)
+        modes = [(who, "idle") for who in names] + [("rust", "idle-joined")]
+        with concurrent.futures.ThreadPoolExecutor(24) as pool, concurrent.futures.ThreadPoolExecutor(1) as alone:
+            runs = {
+                (who, mode, seconds): [
+                    (alone if who == "go" else pool).submit(measure, programs / who, mode, top, seconds) for _ in range(3)
+                ]
+                for who, mode in modes
+                for seconds in (SETTLED, SETTLED + IDLE)
+            }
+            cpu = {of: min(run.result()[1] for run in three) for of, three in runs.items()}
+        for who, mode in modes:
+            joined = ", joined" if mode == "idle-joined" else ""
+            used = cpu[who, mode, SETTLED + IDLE] - cpu[who, mode, SETTLED]
+            note(f"CPU of an idle hour, s ({size}{joined})", who, max(used, 0) * 3600 / IDLE)
+    for _ in range(0 if ONLY_IDLE else ROUNDS):
         for who in names:
             empty = pathlib.Path(tempfile.mkdtemp(dir=folder))
             lines, _, _ = measure(programs / who, "burst", empty, 5000)
@@ -108,4 +123,4 @@ with tempfile.TemporaryDirectory() as folder:
                 note("tail: most memory, MB", who, memory)
     print("load", *(f"{n:.1f}" for n in os.getloadavg()))
     table("best of the rounds", names.values(),
-          {what: {n: f"{min(v):.1f}" for n, v in cells.items()} for what, cells in found.items()})
+          {what: {n: f"{min(v):.1f}" if min(v) >= 1 else f"{min(v):.2f}" for n, v in cells.items()} for what, cells in found.items()})

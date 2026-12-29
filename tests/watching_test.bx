@@ -322,3 +322,25 @@ fn test_names_that_are_not_text() {
   assert_eq(disk.what_of("o"), disk.Other)
   assert_eq(disk.sum("/no/such/file", 3), 0)
 }
+
+// The reader comes late to a full buffer, twice. With `every(0)` nothing else wakes the
+// watch: it slept for a minute, with changes that the system had told.
+fn test_a_slow_reader_gets_it_all() -> ! {
+  let top = helping.folder()
+  let w = watch.tree(top).quiet(0).tick(1).every(0).buffer(2).start()
+  for round in 0..2 {
+    for i in 0..600 {
+      fs.write("{top}/{round}-{i}", "")
+    }
+    var seen = 0
+    while seen < 600 {
+      match w.next_within(helping.PATIENCE) {
+        Message(batch) -> for c in batch.changes {
+          seen += c.kind == watch.Made ? 1 : 0
+        }
+        TimedOut, Closed -> panic("{seen} of 600 were told")
+      }
+    }
+  }
+  w.close()
+}

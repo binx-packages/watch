@@ -87,6 +87,7 @@ type Engine {
 
   // Made, and not handed over yet.
   waiting: List[Batch] = []
+  handed: Int = 0 // so many of them are
 
   // One by one (quiet 0): names that came and went before they were looked at.
   ghosts: Map[String, Bool] = {}
@@ -165,10 +166,18 @@ type Engine {
     quiet < most ? quiet : most
   }
 
+  // The system rang, and has not been heard yet: a slow reader came first.
+  private fn owes(self) -> Bool {
+    match self.rung {
+      some(_) -> true
+      none -> false
+    }
+  }
+
   // How long to sleep, in milliseconds.
   fn pause(self) -> Int {
-    if self.waiting.len() > 0 {
-      return self.how.tick_ms
+    if self.waiting.len() > 0 or self.owes() {
+      return 0
     }
     if self.tree.set.compare <= 0 {
       // Not a whole tick when the quiet is over before that.
@@ -187,9 +196,16 @@ type Engine {
     left > 0 ? left : 0
   }
 
+  // To a slow reader: goes on the moment there is room, and after a tick without any
+  // it looks at what else there is to do.
   var fn hand_over(self, batches: Channel[Batch]) {
-    while self.waiting.len() > 0 and batches.send_within(self.waiting[0], 0) {
-      self.waiting.remove_at(0)
+    while self.handed < self.waiting.len() and batches.send_within(self.waiting[self.handed], self.how.tick_ms) {
+      self.handed++
+    }
+    // (Not after each one: there can be a hundred thousand.)
+    if self.handed * 2 >= self.waiting.len() {
+      self.waiting = self.waiting.slice(self.handed, self.waiting.len())
+      self.handed = 0
     }
   }
 
@@ -334,8 +350,10 @@ fn run(how: Watching, number: shared.Number, asks: Channel[Ask], batches: Channe
   }
 }
 
-// Rings each time the system has said something, and not again before that is heard:
-// until then there is something to read.
+// Rings when the system has said something, and not again before that is heard: until
+// then there is something to read. The first change is told at once, and the next ones
+// wait for a moment: a program that writes a thousand files would otherwise be stopped
+// a thousand times.
 private fn ring(bell: os.Descriptor, asks: Channel[Ask]) {
   while bell.readable() {
     let heard: Channel[Answer!] = channel(1)
@@ -346,6 +364,7 @@ private fn ring(bell: os.Descriptor, asks: Channel[Ask]) {
         TimedOut, Closed -> {}
       }
     }
+    time.sleep(1)
   }
 }
 
