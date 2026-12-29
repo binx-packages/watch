@@ -186,6 +186,10 @@ fn told(made: List[Item], gone: List[Item], changed: List[Pair], how: Telling) -
     }
   }
   for pair in changed {
+    if pair.was == "" {
+      out.push(change(pair.written ? Written : Permissions, pair.path, pair.inside, "", pair.now, false))
+      continue
+    }
     let replaced = not disk.same_thing(pair.was, pair.now)
     let from = replaced ? source(pair.now, moved) : -1
     if from >= 0 {
@@ -209,7 +213,8 @@ fn told(made: List[Item], gone: List[Item], changed: List[Pair], how: Telling) -
   }
   for i in 0..gone.len() {
     if not moved.has(i) {
-      out.push(change(Removed, gone[i].path, gone[i].inside, gone[i].facts, "", gone_folders.has(disk.folder_of(gone[i].path))))
+      let was = gone[i].guessed ? gone[i].facts.slice(0, 1) : gone[i].facts
+      out.push(change(Removed, gone[i].path, gone[i].inside, was, "", gone_folders.has(disk.folder_of(gone[i].path))))
     }
   }
   in_order(chosen(out, how))
@@ -254,7 +259,7 @@ private fn renamed(m: Move, choice: Choice, along: Bool) -> List[Change] {
   let to = choice.tells(tree.inside_of(m.path, m.inside))
   var out: List[Change] = []
   if from and to {
-    var c = change(Renamed, m.path, m.inside, m.gone.facts, m.facts, along)
+    var c = change(Renamed, m.path, m.inside, m.gone.guessed ? "" : m.gone.facts, m.facts, along)
     c.old_path = disk.shown(m.gone.path)
     c.old_exact = m.gone.path
     out.push(c)

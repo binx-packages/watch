@@ -41,6 +41,7 @@ enum {
     CLOSED = 2048,          /* after writing */
     CLOSED_UNWRITTEN = 4096,
     TOUCHED = 8192, /* something happened there, and no more is known */
+    RENAMED = 16384, /* on a Mac: it has or had another name */
 };
 
 /* What a program can ask for beside the changes: the letters of the setting. */
@@ -251,6 +252,7 @@ static void tell(ref stream, void *info, size_t count, void *paths, const uint32
         if (f & 0xC0) what |= ITSELF;          /* a disk came or went */
         if (f & 0x100) what |= MADE;
         if (f & 0x200) what |= GONE;
+        if (f & 0x800) what |= RENAMED;
         if (f & 0x20000) what |= IS_FOLDER;
         while (len > 1 && path[len - 1] == '/') len--;
         bool inside = len > s->real_len && !memcmp(path, s->real, s->real_len) &&

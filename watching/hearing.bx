@@ -33,6 +33,9 @@ extend Engine {
     if said.lost {
       self.lose()
     }
+    if self.how.is_light {
+      self.learn_moves(said.hints)
+    }
     if self.how.quiet_ms == 0 {
       self.one_by_one(said.hints)
     } else {
@@ -50,9 +53,11 @@ extend Engine {
   }
 
   var fn mark_all(self) {
+    let before = self.dirty
     self.dirty = {}
     for at in self.tree.folders.keys() {
-      self.dirty[at] = Dirty(true)
+      // Light, a name that was marked may be one that isn't known otherwise.
+      self.dirty[at] = Dirty(true, self.how.is_light ? (before[at] ?? Dirty()).names : {})
     }
     for i in 0..self.tree.roots.len() {
       self.dirty_roots[i] = true
@@ -97,7 +102,34 @@ extend Engine {
     }
   }
 
+  // Linux gives the two names of a rename the same number.
+  private var fn learn_moves(self, hints: List[Hint]) {
+    for hint in hints {
+      for at in self.tree.sources[hint.source] ?? [] {
+        if hint.what & system.MOVED_FROM != 0 {
+          self.tree.leaving[hint.pair] = disk.join(at, hint.path)
+        } else if hint.what & system.MOVED_TO != 0 and self.tree.leaving.has(hint.pair) {
+          self.tree.moved_to[self.tree.leaving[hint.pair] ?? ""] = disk.join(self.tree.folder(at).path, hint.path)
+        }
+      }
+    }
+  }
+
+  // What the system said of a name, for one that isn't known yet.
+  private var fn remember(self, at: String, spot: tree.Spot, hint: Hint) {
+    let place = disk.join(spot.at, spot.name)
+
+    // It can be about something in a folder that isn't known.
+    let itself = place == disk.join(at, hint.path)
+    let what = itself ? hint.what : system.IS_FOLDER | hint.what & system.TOUCHED
+    self.tree.hinted[place] = (self.tree.hinted[place] ?? 0) | what
+  }
+
   private var fn mark_in(self, at: String, hint: Hint) {
+    let light = self.tree.folder(at).few
+    if light and self.tree.roots[self.tree.folder(at).root].lazy {
+      self.tree.reach(at, hint.path)
+    }
     let spot = self.tree.spot(at, hint.path)
     let f = self.tree.folder(spot.at)
     if hint.what & system.LOST != 0 {
@@ -120,11 +152,14 @@ extend Engine {
       self.tree.written[tree.place(f.root, disk.join(f.path, spot.name))] = true
     }
     var d = self.dirty[spot.at] ?? Dirty()
-    if d.all {
+    if d.all and not f.few {
       return
     }
     d.names[spot.name] = true
-    self.dirty[spot.at] = d.names.len() > ONE_BY_ONE ? Dirty(true) : d
+    if f.few {
+      self.remember(at, spot, hint)
+    }
+    self.dirty[spot.at] = d.names.len() > ONE_BY_ONE and not f.few ? Dirty(true) : d
   }
 
   // ------------------------------------------------------------ opened and closed

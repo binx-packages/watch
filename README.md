@@ -35,6 +35,7 @@ binx allow watch
 - [Watching](#watching)
 - [What is told](#what-is-told)
 - [Which files](#which-files)
+- [The light mode, for hot reload](#the-light-mode-for-hot-reload)
 - [When it's told](#when-its-told)
 - [A watch that runs](#a-watch-that-runs)
 - [Following a file](#following-a-file)
@@ -141,6 +142,31 @@ A link is a thing of its own: it's told when it leads somewhere else. With `foll
 
 `existing()` first tells what is there already, as `found`: for a program that has to work through a folder and then go on with what comes, without a gap between the two.
 
+## The light mode, for hot reload
+
+A program that reloads a page or builds a site again only has to know that something changed, and it should be ready at once:
+
+```binx
+let w = watch.tree(".").light().ignore(["node_modules/"]).only(["*.js", "*.css"]).start()
+for batch in w.batches {
+  print("reload: {batch.paths().join(", ")}")
+}
+```
+
+`light()` reads no files when it starts. A name is known from its first change on, and then compared like in the normal mode. Until then:
+
+| | Normal | `light()` |
+|---|---|---|
+| Made, written, removed, permissions | yes | yes |
+| `before` of a change | yes | none the first time |
+| A rename as one change | yes | on Linux; on a Mac `removed` and `made` the first time |
+| A file that an editor replaces when it saves | `written` | can be `made` the first time |
+| The system had too much to say (`lost`) | everything is looked at again | only what is known: build everything again |
+
+On a Mac a file made shortly before the start can be told as `made` when it changes. So with `light()`, take `made` and `written` both as "it changed".
+
+A new folder is read as a whole, so nothing in it is missed. Where the system tells nothing (a disk on another computer), everything is read and compared as in the normal mode. `existing()`, `contents()` and `by("polling")` need the files, so `start()` refuses them together with `light()`.
+
 ## When it's told
 
 A save, a `git checkout` or a build changes many files in a moment. They are told together once nothing has changed for 50 ms, and never later than a second after the first of them. `quiet(200)` and `at_latest(5_000)` change that.
@@ -216,6 +242,7 @@ Of a watch, with what counts when you say nothing:
 | Setting | | |
 |---|---|---|
 | `only`, `ignore`, `gitignore`, `follow_links`, `kinds`, `also`, `filter`, `folders_whole`, `existing` | | [Which files](#which-files) |
+| `light()` | off | [Reads no files at the start](#the-light-mode-for-hot-reload) |
 | `missing()` | off | A folder that isn't there is no failure: it's told when it comes |
 | `quiet(ms)` | 50 | Tells once nothing has changed for so long. 0: each change by itself |
 | `at_latest(ms)` | 1,000 | But never later than this after the first |
