@@ -61,7 +61,9 @@ extend Engine {
     let i = self.tree.free_number()
     self.tree.refused = 0
     self.added = time.now_ms()
+    self.tree.tells_new = self.how.from_start
     self.tree.add(i, p.path, p.reach == settings.Whole)
+    self.tree.tells_new = true
     if self.is_refused(self.tree.refused) {
       self.failure = system.failure(p.path, self.tree.refused)
     } else if self.tree.is_full() {

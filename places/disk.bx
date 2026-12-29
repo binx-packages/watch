@@ -22,6 +22,7 @@ import time
 
 extern fn watch_look(path: String, follow: Bool) -> String
 extern fn watch_list(path: String, follow: Bool) -> String
+extern fn watch_lists(paths: String, follow: Bool) -> String
 extern fn watch_pretend(path: String, what: Int, letter: Int)
 extern fn watch_link(path: String) -> String
 extern fn watch_real(path: String) -> String
@@ -30,6 +31,7 @@ extern fn watch_is_told(path: String) -> Bool
 extern fn watch_sum(path: String, from: Int, count: Int, sum: Int) -> Int?
 
 // Where things are in the facts.
+let ON = 2 // the disk
 let MADE_AT = 24
 let SIZE = 35
 let CHANGED = 46
@@ -182,7 +184,8 @@ fn read_answer(answer: String) -> Looked {
 }
 
 // For the tests: at paths that start like this, asking fails with this letter. `what`:
-// 1 for looking, 2 for listing, 3 for both, 0 for nothing any more.
+// 1 for looking, 2 for listing, 3 for both, 4 when there is no memory to list several
+// at once, 0 for nothing any more.
 fn pretend(path: String, what: Int, letter: Int) {
   watch_pretend(path, what, letter)
 }
@@ -195,6 +198,31 @@ fn look(path: String, follow: Bool) -> Looked {
 // What a folder holds, as one text.
 fn list(path: String, follow: Bool) -> Looked {
   read_answer(watch_list(path, follow))
+}
+
+// The same of several folders, which the C asks for at the same time.
+fn lists(paths: List[String], follow: Bool) -> List[Looked] {
+  if paths.len() == 1 {
+    return [list(paths[0], follow)]
+  }
+  let all = watch_lists(paths.join("\0/"), follow)
+  if all == "-m" {
+    // Together they take more memory than there is: one by one, then.
+    var each: List[Looked] = []
+    for path in paths {
+      each.push(list(path, follow))
+    }
+    return each
+  }
+  var out: List[Looked] = []
+  var at = 0
+  while at < all.len() {
+    let from = at + 8
+    let end = from + number(all, at, 8)
+    out.push(all.byte(from) == 43 ? Looked(all.slice(from + 1, end)) : Looked("", Trouble(all.byte(from + 1))))
+    at = end
+  }
+  out
 }
 
 // What is written in a link, "" when it isn't one.
