@@ -221,7 +221,7 @@ Of a watch, with what counts when you say nothing:
 | `at_latest(ms)` | 1,000 | But never later than this after the first |
 | `tick(ms)` | 20 | How often the system is asked, where it can't wake the program (`"c": "isolated"`) |
 | `by(...)` | `"automatic"` | Who says that something changed: `"system"` alone, or `"polling"`: comparing alone |
-| `every(ms)` | 1,000 | How often to compare, where the system tells nothing. 0: only when you call `look()` |
+| `every(ms)` | 1,000 | How often to compare, where the system tells nothing, and to look for a watched folder that is gone. While the system tells of everything, 30 times less often: only for a folder further up that gets another name. 0: only when you call `look()` |
 | `contents()` | off | A file is written when its bytes are other ones, whatever its dates say. Reads every file |
 | `most(names)` | 2,000,000 | A tree with more names is refused |
 | `buffer(batches)` | 16 | So many wait for a slow reader |

@@ -437,6 +437,22 @@ fn test_with_a_bell_it_sleeps() -> ! {
 
 // ================================================================ met twice in one look
 
+// A program that waits must be able to sleep: while the system tells of everything,
+// there is nothing to look at every second.
+fn test_it_sleeps_long_unless_something_is_missing() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["src/main.bx=1"])
+  let src = "{top}/src"
+  var e = helping.engine(watch.tree(src))
+  e.rings = true
+  assert(e.pause() > 25_000, "{e.pause()}")
+
+  fs.remove_all(src)
+  e.compare()
+  assert(e.pause() <= 1_000, "{e.pause()}")
+  system.close(e.tree.key)
+}
+
 fn look_at_all(e: Engine, path: String) -> Engine {
   var out = e
   out.tree.look_at("0:{path}", Dirty(true), false)

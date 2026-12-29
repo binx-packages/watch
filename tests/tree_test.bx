@@ -114,6 +114,17 @@ fn test_the_folder_itself_goes_and_comes_back() -> ! {
   w.close()
 }
 
+// Of this the system says nothing, or not on every one.
+fn test_a_folder_above_gets_another_name() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["shop/src/main.bx=1"])
+  let w = watch.tree("{top}/shop/src").every(20).start()
+  fs.rename("{top}/shop", "{top}/store")
+  let _ = helping.until(w, top, ["removed: shop/src"])
+  assert_eq(w.watched()?[0].is_there, false)
+  w.close()
+}
+
 fn test_another_folder_takes_its_place() -> ! {
   let top = helping.folder()
   helping.make(top, ["site/a.txt=1", "site/b.txt=1", "next/b.txt=22", "next/c.txt=1"])

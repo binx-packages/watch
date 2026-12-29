@@ -30,6 +30,9 @@ import watching.settings.{Reach, Watching}
 // How long a question waits before it asks whether anybody is still there.
 let PATIENCE = 200
 
+// How many times less often it compares while the system tells of everything.
+let ALL_TOLD = 30
+
 // ================================================================ questions
 
 enum Question {
@@ -79,7 +82,7 @@ type Engine {
   access: List[Change] = []
   most_access: Int = 100_000 // names that were only opened or closed, in one batch
   accessed: Map[String, Bool] = {}
-  next_compare: Int = 0
+  compared_at: Int = 0
 
   // Whether the system rings, and who waits until it has been heard.
   rings: Bool = false
@@ -144,9 +147,9 @@ type Engine {
     if self.since >= 0 and now >= self.due() {
       self.settle()
     }
-    if self.how.every_ms > 0 and now >= self.next_compare and (self.since < 0 or now >= self.next_compare + self.how.most_ms) {
+    if self.how.every_ms > 0 and now >= self.next_compare() and (self.since < 0 or now >= self.next_compare() + self.how.most_ms) {
       self.compare()
-      self.next_compare = time.now_ms() + self.how.every_ms
+      self.compared_at = time.now_ms()
     }
   }
 
@@ -188,11 +191,21 @@ type Engine {
     self.until_compare()
   }
 
+  /*
+    When the system tells of every folder, one thing is left that it says nothing
+    about: a folder above a root that gets another name. For that alone it doesn't
+    look every second, or a program with nothing to do would never sleep.
+  */
+  private fn next_compare(self) -> Int {
+    let untold = self.tree.any_untold() or self.singles.any_untold()
+    self.compared_at + self.how.every_ms * (untold ? 1 : ALL_TOLD)
+  }
+
   private fn until_compare(self) -> Int {
     if self.how.every_ms == 0 {
       return 60_000
     }
-    let left = self.next_compare - time.now_ms()
+    let left = self.next_compare() - time.now_ms()
     left > 0 ? left : 0
   }
 
@@ -405,7 +418,7 @@ fn begin_with(how: Watching, number: shared.Number, opened: system.Opened) -> En
       none -> {}
     }
   }
-  e.next_compare = time.now_ms() + how.every_ms
+  e.compared_at = time.now_ms()
   e.settle()
   e
 }

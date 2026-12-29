@@ -8,7 +8,7 @@ Builds the programs (or takes them from the folder in WATCH_BENCH_BIN), makes a 
 temporary folder, and prints tables. The CPU time and the memory are those that the
 system counts for each program from its start to its end. Needs 150 MB of the disk.
 """
-import concurrent.futures, os, pathlib, re, statistics, subprocess, sys, tempfile, time
+import concurrent.futures, ctypes, os, pathlib, re, statistics, subprocess, sys, tempfile, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 IDLE = int(sys.argv[1]) if len(sys.argv) > 1 else 40
@@ -53,6 +53,33 @@ def measure(program, *arguments):
     return lines, used.ru_utime + used.ru_stime, memory
 
 
+def cpu_seconds(pid):
+    """What a running program has used so far, to the microsecond."""
+    if sys.platform == "linux":
+        threads = pathlib.Path(f"/proc/{pid}/task").iterdir()
+        return sum(int((t / "schedstat").read_text().split()[0]) for t in threads) / 1e9
+    # proc_pid_rusage: 16 bytes of an id, then the time in the program and in the system.
+    used = (ctypes.c_uint64 * 64)()
+    if ctypes.CDLL(None).proc_pid_rusage(pid, 0, used):
+        sys.exit(f"process {pid} can't be asked")
+    tick = (ctypes.c_uint32 * 2)()
+    ctypes.CDLL(None).mach_timebase_info(tick)
+    return (used[2] + used[3]) * tick[0] / tick[1] / 1e9
+
+
+def idle_hour(program, mode, top):
+    """CPU seconds in an hour of nothing. One program is asked twice: two runs differ
+    more in what they take to start than in all they do afterwards."""
+    p = subprocess.Popen([program, mode, top, str(SETTLED + IDLE + 5)], stdout=subprocess.DEVNULL)
+    time.sleep(SETTLED)
+    before = cpu_seconds(p.pid)
+    time.sleep(IDLE)
+    used = cpu_seconds(p.pid) - before
+    if p.wait():
+        sys.exit(f"{program} {mode}: ended with {p.returncode}")
+    return used * 3600 / IDLE
+
+
 def table(title, names, rows):
     print(f"\n| {title} | " + " | ".join(names) + " |")
     print("|---" * (len(names) + 1) + "|")
@@ -89,24 +116,12 @@ with tempfile.TemporaryDirectory() as folder:
                 lines, _, memory = measure(programs / who, "idle", top, 1)
                 note(f"to start, ms ({size})", who, int(lines[0].split()[1]) / 1000)
                 note(f"most memory, MB ({size})", who, memory)
-        # An hour of nothing, without what it takes to start and to settle: that
-        # comes once, and would count for each part of the hour. All at the same
-        # time, since they do nothing. (Not Go's: on a Mac it opens every file, and
-        # several of them take all that the system has.)
+        # An hour of nothing. All at the same time, since they do nothing.
         modes = [(who, "idle") for who in names] + [("rust", "idle-joined")]
-        with concurrent.futures.ThreadPoolExecutor(24) as pool, concurrent.futures.ThreadPoolExecutor(1) as alone:
-            runs = {
-                (who, mode, seconds): [
-                    (alone if who == "go" else pool).submit(measure, programs / who, mode, top, seconds) for _ in range(3)
-                ]
-                for who, mode in modes
-                for seconds in (SETTLED, SETTLED + IDLE)
-            }
-            cpu = {of: min(run.result()[1] for run in three) for of, three in runs.items()}
-        for who, mode in modes:
-            joined = ", joined" if mode == "idle-joined" else ""
-            used = cpu[who, mode, SETTLED + IDLE] - cpu[who, mode, SETTLED]
-            note(f"CPU of an idle hour, s ({size}{joined})", who, max(used, 0) * 3600 / IDLE)
+        with concurrent.futures.ThreadPoolExecutor(len(modes)) as pool:
+            hours = list(pool.map(lambda of: idle_hour(programs / of[0], of[1], top), modes))
+        for (who, mode), used in zip(modes, hours):
+            note(f"CPU of an idle hour, s ({size}{', joined' if mode == 'idle-joined' else ''})", who, used)
     for _ in range(0 if ONLY_IDLE else ROUNDS):
         for who in names:
             empty = pathlib.Path(tempfile.mkdtemp(dir=folder))

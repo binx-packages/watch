@@ -135,6 +135,16 @@ type Singles {
     self.contents and one.facts != "" ? disk.sum(one.path, disk.info_of(one.facts).size) : 0
   }
 
+  // Whether the system doesn't tell all there is to know about these.
+  fn any_untold(self) -> Bool {
+    for i in 0..self.all.len() {
+      if self.compare > 0 or self.lacks(i) {
+        return true
+      }
+    }
+    false
+  }
+
   // Whether a folder on the way wasn't there, or couldn't be listened to.
   private fn lacks(self, i: Int) -> Bool {
     self.compare <= 0 and self.all[i].sources.contains(-1)

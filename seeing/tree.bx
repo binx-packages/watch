@@ -195,6 +195,20 @@ type Tree {
     ))
   }
 
+  // Whether the system doesn't tell all there is to know: a folder that can't be
+  // listened to, or a root that isn't there.
+  fn any_untold(self) -> Bool {
+    if self.set.compare > 0 or self.compared.len() > 0 {
+      return true
+    }
+    for root in self.roots {
+      if root.facts == "" and not root.gone_for_good {
+        return true
+      }
+    }
+    false
+  }
+
   // Stops watching a root, and says nothing about it.
   var fn remove(self, i: Int) {
     let gone = self.gone
