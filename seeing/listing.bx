@@ -57,6 +57,26 @@ fn rows(list: String) -> List[Row] {
   out
 }
 
+// How many names there are, and the folders among them.
+type Inside {
+  count: Int
+  folders: List[Row]
+}
+
+fn inside(list: String) -> Inside {
+  var out = Inside(0, [])
+  var at = 0
+  while at < list.len() {
+    let end = name_end(list, at + 1)
+    if list.byte(end + 2) == 100 {
+      out.folders.push(Row(list.slice(at + 1, end), list.slice(end + 2, end + 2 + disk.FACTS)))
+    }
+    out.count++
+    at = end + 2 + disk.FACTS
+  }
+  out
+}
+
 private fn written(row: Row) -> String {
   "/{row.name}\0/{row.facts}"
 }

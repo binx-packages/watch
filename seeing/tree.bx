@@ -77,6 +77,9 @@ type Settings {
   most: Int               // names
 }
 
+// How many folders are read at once.
+let AT_ONCE = 256
+
 type Tree {
   key: Int
   set: Settings
@@ -104,6 +107,10 @@ type Tree {
   private listened: Int = 0 // what `listen` found
   unused: List[Int] = []     // sources that no folder has now
   compared: Map[String, Bool] = {} // folders without a source
+  told_disks: Map[String, Bool] = {}
+
+  // Whether each name that is found goes in `made`. At the start nobody asks for them.
+  tells_new: Bool = true
 
   // ------------------------------------------------------------ roots
 
@@ -184,7 +191,9 @@ type Tree {
     if self.set.choice.gitignore {
       self.roots[i].above = choice.above(disk.real(root.path), self.set.choice.largest)
     }
-    self.made.push(Item(i, root.path, 0, looked.facts))
+    if self.tells_new {
+      self.made.push(Item(i, root.path, 0, looked.facts))
+    }
     self.enter(Folder(
       i,
       root.path,
@@ -225,35 +234,77 @@ type Tree {
   var fn enter(self, first: Folder) {
     var waiting = [first]
     while waiting.len() > 0 {
-      var f = waiting[waiting.len() - 1]
-      let _ = waiting.pop()
-      let top = f.path == first.path
-      let deep = self.roots[f.root].deep
-      self.listen(f, top, deep)
-      f.source = self.listened
-      f.looked_ns = time.now().ns
-      let looked = disk.list(f.path, self.set.follow)
-      self.complain(f.path, "read the folder", looked.trouble)
-      f.levels = self.own_rules(f, looked.facts)
-      f.list = self.chosen(f, looked.facts)
-      let at = place(f.root, f.path)
-      self.folders[at] = f
-      if f.source < 0 {
-        self.compared[at] = true
+      // Many at once: the disk is asked for the next one while another is read.
+      let from = waiting.len() > AT_ONCE ? waiting.len() - AT_ONCE : 0
+      var now = waiting.slice(from, waiting.len())
+      waiting.truncate(from)
+      var paths: List[String] = []
+      for i in 0..now.len() {
+        paths.push(now[i].path)
+        self.listen(now[i], now[i].path == first.path, self.roots[now[i].root].deep)
+        now[i].source = self.listened
+        now[i].looked_ns = time.now().ns
       }
+      let found = disk.lists(paths, self.set.follow)
+      for i in 0..now.len() {
+        for one in self.take_in(now[i], found[i]) {
+          waiting.push(one)
+        }
+        if self.is_full() {
+          return
+        }
+      }
+    }
+  }
+
+  // What was read of a folder, and the folders in it that come next.
+  private var fn take_in(self, folder: Folder, looked: disk.Looked) -> List[Folder] {
+    var f = folder
+    self.complain(f.path, "read the folder", looked.trouble)
+    f.levels = self.own_rules(f, looked.facts)
+    f.list = self.chosen(f, looked.facts)
+    let at = place(f.root, f.path)
+    self.folders[at] = f
+    if f.source < 0 {
+      self.compared[at] = true
+    }
+    let inside = listing.inside(f.list)
+    self.names += inside.count
+    if self.tells_new or self.set.contents {
       for row in listing.rows(f.list) {
-        self.names++
         let path = disk.join(f.path, row.name)
-        self.made.push(Item(f.root, path, f.inside, row.facts))
+        if self.tells_new {
+          self.made.push(Item(f.root, path, f.inside, row.facts))
+        }
         if self.set.contents and disk.what_of(row.facts) == disk.File {
           self.sums[place(f.root, path)] = disk.sum(path, disk.info_of(row.facts).size)
         }
-        if deep and disk.is_folder(row.facts) and not self.is_above(f, row.facts) {
-          waiting.push(Folder(f.root, path, f.inside, row.facts, 0, base: f.levels))
+      }
+    }
+    var next: List[Folder] = []
+    if self.roots[f.root].deep {
+      for row in inside.folders {
+        if not self.is_above(f, row.facts) {
+          next.push(Folder(f.root, disk.join(f.path, row.name), f.inside, row.facts, 0, base: f.levels))
         }
       }
-      if self.is_full() {
-        return
+    }
+    next
+  }
+
+  // Whether the system is asked about changes in it: not where it can't tell. All that
+  // is on one disk gets the same answer.
+  private var fn is_told(self, f: Folder) -> Bool {
+    if self.set.compare != 0 {
+      return self.set.compare < 0
+    }
+    let on = f.facts.slice(disk.ON, disk.ON + 11)
+    match self.told_disks[on] {
+      some(told) -> told
+      none -> {
+        let told = disk.is_told(f.path)
+        self.told_disks[on] = told
+        told
       }
     }
   }
@@ -262,7 +313,8 @@ type Tree {
   // refuses, is compared from time to time: -1.
   private var fn listen(self, f: Folder, top: Bool, deep: Bool) {
     self.listened = -1
-    if self.set.compare > 0 or (self.set.compare == 0 and not disk.is_told(f.path)) {
+    let told = self.is_told(f)
+    if not told {
       return
     }
     let first = top and f.path == self.roots[f.root].path

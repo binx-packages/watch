@@ -11,6 +11,8 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -21,8 +23,10 @@
 #include <sys/sysmacros.h>
 #include <sys/vfs.h>
 #else
+#include <sys/attr.h>
 #include <sys/mount.h>
 #include <sys/param.h>
+#include <sys/vnode.h>
 #endif
 
 #include "binx.h"
@@ -144,7 +148,7 @@ static binx_result failed(int code) {
 }
 
 /* For the tests: what is at paths that start like this can't be looked at (1), listed
-   (2) or both (3), and the letter says why. Everything else goes on as it is. */
+   (2) or both (3), and the letter says why. 4: no memory for several at once. Everything else goes on as it is. */
 static struct {
     char *path;
     int64_t what;
@@ -192,88 +196,330 @@ typedef struct {
     size_t len;
 } row;
 
-static const char *rows_text; /* one call at a time: see binx.json */
+typedef struct {
+    const char *data;
+    size_t len;
+} line;
+
+/* What one folder holds, while it's read. The memory is used again for the next one. */
+typedef struct {
+    text raw;
+    row *rows;
+    size_t count, room;
+    line *lines;
+    size_t lines_room;
+} holding;
+
+static void let_go(holding *h) {
+    free(h->raw.data);
+    free(h->rows);
+    free(h->lines);
+}
+
+static void hold(holding *h, const char *name, const facts *f) {
+    if (h->count == h->room) {
+        size_t room = h->room * 2 + 64;
+        row *more = realloc(h->rows, room * sizeof *more);
+        if (!more) {
+            h->raw.full = true;
+            return;
+        }
+        h->rows = more;
+        h->room = room;
+    }
+    size_t at = h->raw.len;
+    text_add(&h->raw, "/", 1);
+    text_name(&h->raw, name, strlen(name));
+    size_t len = h->raw.len - at;
+    text_add(&h->raw, "\0/", 2);
+    add_facts(&h->raw, f);
+    h->rows[h->count++] = (row){at, len};
+}
+
+/* One name, asked by itself. The code is why the whole folder can't be read, or 0. */
+static int hold_one(holding *h, int fd, const char *name, bool follow) {
+    if (name[0] == '.' && (!name[1] || (name[1] == '.' && !name[2]))) return 0;
+    facts f;
+    if (facts_of(fd, name, follow, &f)) {
+        hold(h, name, &f);
+        return 0;
+    }
+    /* Gone since: as if it had never been there. But a folder that shows its names and
+       nothing else can't be read. */
+    return errno == EACCES ? EACCES : 0;
+}
+
+#ifdef __linux__
+/* As the kernel gives them: `opendir` would take memory and three more calls for
+   each folder. */
+typedef struct {
+    uint64_t number;
+    int64_t next;
+    uint16_t length;
+    uint8_t kind;
+    char name[];
+} kernel_name;
+
+static int read_names(holding *h, int fd, bool follow) {
+    _Alignas(8) char part[16384];
+    int code = 0;
+    long got;
+    while (!h->raw.full && (got = syscall(SYS_getdents64, fd, part, sizeof part)) != 0) {
+        if (got < 0) return errno;
+        for (long at = 0; at < got;) {
+            const kernel_name *e = (const void *)(part + at);
+            int why = hold_one(h, fd, e->name, follow);
+            if (why) code = why;
+            at += e->length;
+        }
+    }
+    return code;
+}
+#else
+static int read_names(holding *h, int fd, bool follow) {
+    int own = dup(fd); /* closedir closes it */
+    DIR *d = own < 0 ? NULL : fdopendir(own);
+    if (!d) {
+        int code = errno;
+        if (own >= 0) close(own);
+        return code;
+    }
+    int code = 0;
+    struct dirent *e;
+    while (errno = 0, (e = readdir(d)) != NULL) {
+        int why = hold_one(h, fd, e->d_name, follow);
+        if (why) code = why;
+        if (h->raw.full) break;
+    }
+    /* Half a folder isn't one: what is missing would be told as removed. */
+    if (errno && !h->raw.full) code = errno;
+    closedir(d);
+    return code;
+}
+
+/* A Mac gives the names of a folder with all their facts, many at a time. It's asked
+   that way for plain files, and what else is there one by one: a folder's size, for
+   instance, isn't in the answer. -1 when this disk can't. */
+static int read_many(holding *h, int fd, bool follow) {
+    struct attrlist want = {
+        .bitmapcount = ATTR_BIT_MAP_COUNT,
+        .commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_NAME | ATTR_CMN_DEVID |
+                      ATTR_CMN_OBJTYPE | ATTR_CMN_CRTIME | ATTR_CMN_MODTIME | ATTR_CMN_CHGTIME |
+                      ATTR_CMN_OWNERID | ATTR_CMN_GRPID | ATTR_CMN_ACCESSMASK | ATTR_CMN_FLAGS |
+                      ATTR_CMN_FILEID,
+        .fileattr = ATTR_FILE_DATALENGTH,
+    };
+    const attrgroup_t all = want.commonattr & ~ATTR_CMN_ERROR;
+    size_t size = 65536;
+    char *part = malloc(size);
+    if (!part) return -1;
+    int code = 0, got;
+    bool begun = false;
+    while (!h->raw.full && (got = getattrlistbulk(fd, &want, part, size, 0)) != 0) {
+        if (got < 0) {
+            code = begun ? errno : -1;
+            break;
+        }
+        begun = true;
+        const char *entry = part;
+        for (int i = 0; i < got; i++) {
+            uint32_t length;
+            attribute_set_t given;
+            memcpy(&length, entry, 4);
+            memcpy(&given, entry + 4, sizeof given);
+            const char *p = entry + 4 + sizeof given;
+            entry += length;
+#define TAKE(what, to) (given.commonattr & (what) ? (memcpy(&(to), p, sizeof(to)), p += sizeof(to), 0) : 0)
+            uint32_t trouble = 0, type = 0, owner = 0, group = 0, mode = 0, flags = 0;
+            attrreference_t name = {0};
+            dev_t disk = 0;
+            struct timespec made = {0}, changed = {0}, touched = {0};
+            uint64_t number = 0;
+            off_t bytes = 0;
+            TAKE(ATTR_CMN_ERROR, trouble);
+            const char *name_at = p;
+            TAKE(ATTR_CMN_NAME, name);
+            TAKE(ATTR_CMN_DEVID, disk);
+            TAKE(ATTR_CMN_OBJTYPE, type);
+            TAKE(ATTR_CMN_CRTIME, made);
+            TAKE(ATTR_CMN_MODTIME, changed);
+            TAKE(ATTR_CMN_CHGTIME, touched);
+            TAKE(ATTR_CMN_OWNERID, owner);
+            TAKE(ATTR_CMN_GRPID, group);
+            TAKE(ATTR_CMN_ACCESSMASK, mode);
+            TAKE(ATTR_CMN_FLAGS, flags);
+            TAKE(ATTR_CMN_FILEID, number);
+#undef TAKE
+            if (!(given.commonattr & ATTR_CMN_NAME)) continue;
+            const char *n = name_at + name.attr_dataoffset;
+            bool whole = !trouble && (given.commonattr & all) == all && (given.fileattr & ATTR_FILE_DATALENGTH);
+            if (!whole || type != VREG || flags & UF_COMPRESSED) {
+                int why = hold_one(h, fd, n, follow);
+                if (why) code = why;
+                continue;
+            }
+            memcpy(&bytes, p, sizeof bytes);
+            hold(h, n, &(facts){
+                .kind = 'f',
+                .size = (uint64_t)bytes,
+                .changed = ns(changed.tv_sec, changed.tv_nsec),
+                .touched = ns(touched.tv_sec, touched.tv_nsec),
+                .made = ns(made.tv_sec, made.tv_nsec),
+                .disk = (uint64_t)(uint32_t)disk,
+                .number = number,
+                .mode = mode & 07777,
+                .owner = owner,
+                .group = group,
+            });
+        }
+    }
+    free(part);
+    return code;
+}
+#endif
 
 static int by_name(const void *a, const void *b) {
-    const row *x = a, *y = b;
-    size_t least = x->len < y->len ? x->len : y->len;
-    int d = memcmp(rows_text + x->at, rows_text + y->at, least);
+    const line *x = a, *y = b;
+    int d = memcmp(x->data, y->data, x->len < y->len ? x->len : y->len);
     if (d) return d;
     return x->len < y->len ? -1 : x->len > y->len;
 }
 
 /* What a folder holds, sorted: `+`, then `/`, the name, a 0 and a `/`, and the
-   facts, for each. */
-binx_result watch_list(binx_text path, bool follow) {
-    char *p = path_of(path.data, path.len);
-    if (!p) return failed(errno);
-    if (is_pretended(p, 2)) return pretend(p);
-    int fd = open(p, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    int code = errno;
+   facts, for each. Or `-` and why not. Several threads may be here. */
+static void list_to(text *out, holding *h, const char *data, size_t len, bool follow) {
+    h->raw.len = h->count = 0;
+    h->raw.full = false;
+    char letter = 0;
+    char *p = path_of(data, len);
+    int fd = -1;
+    if (!p) {
+        letter = letter_of(errno);
+    } else if (is_pretended(p, 2)) {
+        letter = pretended.letter;
+    } else if ((fd = open(p, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) {
+        letter = letter_of(errno);
+    }
     free(p);
-    if (fd < 0) return failed(code);
-    DIR *d = fdopendir(fd);
-    if (!d) {
-        code = errno;
+    if (!letter) {
+#ifdef __APPLE__
+        int code = read_many(h, fd, follow);
+        if (code < 0) code = read_names(h, fd, follow);
+#else
+        int code = read_names(h, fd, follow);
+#endif
         close(fd);
-        return failed(code);
+        if (code) letter = letter_of(code);
     }
-    text raw = {0};
-    row *rows = NULL;
-    size_t count = 0, room = 0;
-    struct dirent *e;
-    code = 0;
-    while (errno = 0, (e = readdir(d)) != NULL) {
-        const char *n = e->d_name;
-        if (n[0] == '.' && (!n[1] || (n[1] == '.' && !n[2]))) continue;
-        facts f;
-        if (!facts_of(fd, n, follow, &f)) {
-            /* Gone since: as if it had never been there. But a folder that shows its
-               names and nothing else can't be read. */
-            if (errno == EACCES) code = errno;
-            continue;
-        }
-        if (count == room) {
-            room = room * 2 + 64;
-            row *more = realloc(rows, room * sizeof *rows);
-            if (!more) {
-                raw.full = true;
-                break;
-            }
-            rows = more;
-        }
-        size_t at = raw.len;
-        text_add(&raw, "/", 1);
-        text_name(&raw, n, strlen(n));
-        size_t len = raw.len - at;
-        text_add(&raw, "\0/", 2);
-        add_facts(&raw, &f);
-        rows[count++] = (row){at, len};
+    if (!letter && h->count > h->lines_room) {
+        free(h->lines);
+        h->lines_room = h->count * 2;
+        h->lines = malloc(h->lines_room * sizeof *h->lines);
+        if (!h->lines) h->lines_room = 0, h->raw.full = true;
     }
-    /* Half a folder isn't one: what is missing would be told as removed. */
-    if (errno) code = errno;
-    closedir(d);
-    if (code) {
-        free(raw.data);
-        free(rows);
-        return failed(code);
+    if (!letter && h->raw.full) letter = letter_of(ENOMEM);
+    if (letter) {
+        text_add(out, "-", 1);
+        text_add(out, &letter, 1);
+        return;
     }
+    text_add(out, "+", 1);
+    for (size_t i = 0; i < h->count; i++) h->lines[i] = (line){h->raw.data + h->rows[i].at, h->rows[i].len};
+    if (h->count) qsort(h->lines, h->count, sizeof *h->lines, by_name);
+    char *to = text_more(out, h->raw.len);
+    for (size_t i = 0; to && i < h->count; i++) {
+        size_t whole = h->lines[i].len + 2 + FACTS;
+        memcpy(to, h->lines[i].data, whole);
+        to += whole;
+    }
+}
+
+/* Several folders at once: most of the time goes to waiting for the system, and it
+   can answer more than one. */
+#define HANDS 4
+
+typedef struct {
+    size_t from, len; /* its path */
+    int hand;         /* whose answer it is, and where */
+    size_t at, end;
+} asked;
+
+typedef struct {
+    const char *paths;
+    asked *all;
+    size_t count;
+    bool follow;
+    text out[HANDS];
+    atomic_size_t next;
+    atomic_int hands;
+} work;
+
+static void *hand(void *arg) {
+    work *w = arg;
+    int me = atomic_fetch_add(&w->hands, 1);
     text out = {0};
-    text_add(&out, "+", 1);
-    if (!raw.full && raw.len > 0) {
-        rows_text = raw.data;
-        qsort(rows, count, sizeof *rows, by_name);
-        char *to = text_more(&out, raw.len);
-        for (size_t i = 0; to && i < count; i++) {
-            size_t len = rows[i].len + 2 + FACTS;
-            memcpy(to, raw.data + rows[i].at, len);
-            to += len;
-        }
+    holding h = {0};
+    size_t i;
+    while ((i = atomic_fetch_add(&w->next, 1)) < w->count) {
+        asked *a = &w->all[i];
+        a->hand = me;
+        a->at = out.len;
+        list_to(&out, &h, w->paths + a->from, a->len, w->follow);
+        a->end = out.len;
     }
-    out.full = out.full || raw.full;
-    free(raw.data);
-    free(rows);
-    return answer(&out);
+    let_go(&h);
+    w->out[me] = out;
+    return NULL;
+}
+
+/* `paths` has a `\0/` between two of them. For each, in the same order: how long its
+   answer is, in 8 letters, and the answer. */
+binx_result watch_lists(binx_text paths, bool follow) {
+    size_t count = 1;
+    for (size_t i = 0; i + 1 < paths.len; i++) count += !paths.data[i] && paths.data[i + 1] == '/';
+    work w = {.paths = paths.data, .count = count, .follow = follow, .all = calloc(count, sizeof(asked))};
+    text all = {.full = !w.all || pretended.what & 4};
+    if (!all.full) {
+        size_t from = 0, at = 0;
+        for (size_t i = 0; i < paths.len; i++) {
+            if (paths.data[i] || i + 1 == paths.len || paths.data[i + 1] != '/') continue;
+            w.all[at].from = from;
+            w.all[at++].len = i - from;
+            from = i + 2;
+        }
+        w.all[at] = (asked){.from = from, .len = paths.len - from};
+
+        /* A thread costs about as much as reading a few folders. */
+        size_t more = count / 8 < HANDS - 1 ? count / 8 : HANDS - 1, begun = 0;
+        pthread_t others[HANDS];
+        while (begun < more && !pthread_create(&others[begun], NULL, hand, &w)) begun++;
+        hand(&w);
+        for (size_t i = 0; i < begun; i++) pthread_join(others[i], NULL);
+        size_t whole = count * 8;
+        for (int i = 0; i < HANDS; i++) {
+            whole += w.out[i].len;
+            all.full = all.full || w.out[i].full;
+        }
+        all.data = all.full ? NULL : malloc(whole);
+        all.room = whole;
+        all.full = !all.data;
+        for (size_t i = 0; i < count; i++) {
+            const asked *a = &w.all[i];
+            text_number(&all, a->end - a->at, 8);
+            if (!all.full) text_add(&all, w.out[a->hand].data + a->at, a->end - a->at);
+        }
+        for (int i = 0; i < HANDS; i++) free(w.out[i].data);
+    }
+    free(w.all);
+    return answer(&all);
+}
+
+binx_result watch_list(binx_text path, bool follow) {
+    text one = {0};
+    holding h = {0};
+    list_to(&one, &h, path.data, path.len, follow);
+    let_go(&h);
+    return answer(&one);
 }
 
 /* What is written in a link: `+` and the path, or why not. */

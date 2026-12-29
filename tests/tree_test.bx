@@ -9,6 +9,7 @@ import math
 import os
 import places.disk
 import seeing.listing
+import time
 import watch
 
 fn test_a_file_is_made_written_renamed_and_removed() -> ! {
@@ -112,6 +113,49 @@ fn test_the_folder_itself_goes_and_comes_back() -> ! {
   fs.append("{src}/other.bx", "2")
   let _ = helping.until(w, top, ["written: src/other.bx"])
   w.close()
+}
+
+// A whole folder is asked for at once, and a name that changed by itself: what they
+// say of it has to be the same, or it would be told as changed.
+fn test_a_folder_and_one_name_say_the_same() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["empty=", "text=Bonjour", "folder/in=1", "a/", "é=1"])
+  fs.link("text", "{top}/way")
+  fs.link("nowhere", "{top}/lost")
+  fs.link("folder", "{top}/other")
+  fs.set_permissions("{top}/text", "640")
+  fs.set_changed("{top}/text", time.from_unix(86_400))
+  assert_eq(sh("ln \"$1/text\" \"$1/twin\" && mkfifo \"$1/pipe\"", top), 0)
+  for follow in [false, true] {
+    let rows = listing.rows(disk.list(top, follow).facts)
+    assert_eq(rows.len(), 10)
+    for row in rows {
+      assert_eq(row.facts, disk.look("{top}/{row.name}", follow).facts)
+    }
+  }
+}
+
+// Many folders are read at once, by several threads; the answers keep their order.
+fn test_many_folders_at_once() -> ! {
+  let top = helping.folder()
+  var paths = ["{top}/nowhere"]
+  for i in 0..100 {
+    helping.make(top, ["{i}/{i}.txt=1"])
+    paths.push("{top}/{i}")
+  }
+  for what in [0, 4] {
+    // The second time there is no memory for all of them together.
+    disk.pretend(top, what, 109)
+    let all = disk.lists(paths, false)
+    assert_eq(all.len(), 101)
+    assert_eq(all[0].trouble.is_gone(), true)
+    for i in 0..100 {
+      let rows = listing.rows(all[i + 1].facts)
+      assert_eq(rows.len(), 1)
+      assert_eq(rows[0].name, "{i}.txt")
+    }
+  }
+  disk.pretend("", 0, 0)
 }
 
 // Of this the system says nothing, or not on every one.
