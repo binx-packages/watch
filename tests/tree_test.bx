@@ -199,6 +199,16 @@ fn test_a_folder_inside_is_replaced() -> ! {
   w.close()
 }
 
+// As editors save: the new text goes to a file beside, which then takes the name.
+fn test_a_file_takes_the_place_of_another() -> ! {
+  let top = helping.folder()
+  helping.make(top, ["order.txt=1", "order.txt.new=22"])
+  let w = helping.calm(top).start()
+  fs.rename("{top}/order.txt.new", "{top}/order.txt")
+  assert_eq(helping.after_look(w, top), ["renamed: order.txt.new -> order.txt"])
+  w.close()
+}
+
 fn test_a_file_becomes_a_folder() -> ! {
   let top = helping.folder()
   helping.make(top, ["a=1"])
